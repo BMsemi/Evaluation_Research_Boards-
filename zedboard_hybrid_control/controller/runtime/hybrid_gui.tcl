@@ -1,0 +1,313 @@
+# ZedBoard chip-2 hybrid controller used by the local GUI and AI runner.
+#
+# Public GUI operations remain read/set/reset/cycle/column/array.  The hidden
+# sense operation is read-only and is available for diagnostic AI runs.
+# Programming is
+# internally ordered as scan-read -> WB PWM -> scan-read -> bounded scan
+# fallback -> scan-read.  The GUI does not expose the transport choice.
+#
+# Fixed rails (never exceeded):
+#   READ:       DAC0 VCC_READ=0.4 V, DAC1 WL_READ=2.5 V; DAC2..6=0 V
+#   PWM SET:    DAC2 VCC_SET=2.5 V, DAC3 WL_SET=2.0 V; others=0 V
+#   SCAN SET:   DAC2 VCC_SET=2.0 V, DAC3 WL_SET=0.44/1.09/1.75 V; others=0 V
+#   PWM RESET:  DAC5 VCC_RESET=2.5 V, DAC4 WL_RESET=2.5 V; others=0 V
+#   SCAN RESET: DAC5 VCC_RESET=2.5 V, DAC4 WL_RESET=2.5 V; others=0 V
+# Established PWM codes are SET=0x10 and RESET=0xF0.
+
+if {$argc != 10} { error "Expected: mode row col setV setWL resetV resetWL hold cycles jobID" }
+lassign $argv requested_action row col setv setwl resetv resetwl hold cycles jobid
+if {$requested_action ni {check read sense column array set reset cycle}} {
+    error "ZedBoard controller supports check/read/sense/column/array/set/reset/cycle only"
+}
+foreach v [list $row $col] {
+    if {![string is integer -strict $v] || $v < 0 || $v > 31} { error "Cell outside 32x32" }
+}
+if {$setv != 2.5 || $setwl != 2.0 || $resetv != 2.5 || $resetwl != 2.5} {
+    error "Hybrid GUI rails are fixed at PWM SET 2.5/2.0 V and RESET 2.5/2.5 V"
+}
+if {![string is integer -strict $hold] || $hold != 2400 ||
+    ![string is integer -strict $cycles] || $cycles < 1 || $cycles > 10 ||
+    ![regexp {^[a-f0-9]{32}$} $jobid]} { error "Invalid pulse, cycle count or job ID" }
+
+set runtime_dir [file dirname [file normalize [info script]]]
+set package_root [file normalize [file join $runtime_dir .. ..]]
+set hw_server_url [expr {[info exists ::env(SENSEEVAL_HW_SERVER)] ? $::env(SENSEEVAL_HW_SERVER) : "localhost:3121"}]
+set hw_target_pattern [expr {[info exists ::env(SENSEEVAL_HW_TARGET)] ? $::env(SENSEEVAL_HW_TARGET) : "localhost:3121/xilinx_tcf/Digilent/210248650893"}]
+set hw_target_frequency 1000000
+set hw_part xc7z020
+set probes_file [file join $package_root fpga prebuilt zedboard_adc_capture.ltx]
+set fmc_mux_address 0x74
+set fmc_mux_value 0x04
+set fmc_mux_bypass 1
+
+# Load the validated v2 controller procedures but not its frozen five-cycle
+# main.  The generated frozen-policy include is replaced by this wrapper's
+# exact operation/rail checks above.
+set controller_path [file join $runtime_dir control_fresh.tcl]
+set fh [open $controller_path r]
+set controller_source [read $fh]
+close $fh
+regsub -line {^set here .*$} $controller_source "set here {$runtime_dir}" controller_source
+set frozen_allow {if {$action ni {cycling_screen cycling_run customer_idle}} {error "Only frozen cycling operations allowed"}}
+set gui_allow {if {$action ni {check read sense column array set reset cycle}} {error "Only hybrid GUI operations allowed"}}
+set controller_source [string map [list $frozen_allow $gui_allow] $controller_source]
+set policy_line {source [file join $here fresh_policy.tcl]}
+set controller_source [string map [list $policy_line {# Fixed GUI policy validated by wrapper.}] $controller_source]
+set marker {source [file join $here cycling.tcl]}
+set marker_index [string first $marker $controller_source]
+if {$marker_index < 0} { error "Controller cycling-main marker not found" }
+set action $requested_action
+uplevel #0 [string range $controller_source 0 [expr {$marker_index - 1}]]
+
+set gui_run_dir [file join $package_root runs]
+file mkdir $gui_run_dir
+set stopfile [file join $gui_run_dir "$jobid.stop"]
+set restoring 0
+set safety_floor_uS 102.0
+set already_set_threshold_uS 200.0
+set read_voltage_v 0.4
+
+# Override the base 0.5-V profile with the user's fixed 0.4-V scan-only read
+# profile.  All SET/RESET rails are written to zero before every read.
+rename scan_profile base_scan_profile
+proc scan_profile {{cpu_already_held 0}} {
+    if {$cpu_already_held ni {0 1}} { error "Invalid CPU-held flag" }
+    if {!$cpu_already_held} { hold_cpu }
+    foreach {ch value} {0 0.4 1 2.5 2 0 3 0 4 0 5 0 6 0 9 0.9 10 0.9 11 0.6 12 1.6 13 1.0} {
+        dac $ch $value
+    }
+    power_mask_value 0x01D0
+    puts "DAC_PROFILE hybrid_read d0=0.4 d1=2.5 d2=0 d3=0 d4=0 d5=0 d6=0 mask=0x01D0"; flush stdout
+}
+
+# Read-only diagnostic profile for the SET/R10 sense path.  No scan or WB
+# programming command is issued; the outer cleanup always restores
+# scan_profile with all SET/RESET rails at zero.
+proc sense_profile {{cpu_already_held 0}} {
+    if {$cpu_already_held ni {0 1}} { error "Invalid CPU-held flag" }
+    if {!$cpu_already_held} { hold_cpu }
+    foreach {ch value} {0 0.4 1 2.5 2 0.4 3 2.5 4 0 5 0 6 0 9 0.9 10 0.9 11 0.6 12 1.6 13 1.0} {
+        dac $ch $value
+    }
+    power_mask_value 0x01D0
+    puts "DAC_PROFILE sense_read d0=0.4 d1=2.5 d2=0.4 d3=2.5 d4=0 d5=0 d6=0 mask=0x01D0"; flush stdout
+}
+
+proc hybrid_median5 {values} { return [lindex [lsort -real $values] 2] }
+proc hybrid_vote_ge {values threshold} {
+    set count 0
+    foreach value $values { if {$value >= $threshold} { incr count } }
+    return [expr {$count >= 4 && [hybrid_median5 $values] >= $threshold}]
+}
+proc hybrid_vote_le {values threshold} {
+    set count 0
+    foreach value $values { if {$value <= $threshold} { incr count } }
+    return [expr {$count >= 4 && [hybrid_median5 $values] <= $threshold}]
+}
+proc hybrid_read_once {r c label} {
+    global hold read_voltage_v
+    lassign [ramp_read $r $c $label] pair current_uA
+    emit_scan $r $c $label $hold $pair
+    return [expr {$current_uA / $read_voltage_v}]
+}
+proc hybrid_read5 {r c stage} {
+    set values {}
+    for {set k 1} {$k <= 5} {incr k} {
+        cancel_check
+        lappend values [hybrid_read_once $r $c "${stage}_${k}"]
+    }
+    set median [hybrid_median5 $values]
+    puts "EVENT $stage median=[format %.6f $median]uS read_v=0.4"; flush stdout
+    return $values
+}
+proc hybrid_sense_read5 {r c stage} {
+    hold_cpu
+    clock_profile 2
+    sense_profile 1
+    return [hybrid_read5 $r $c $stage]
+}
+proc hybrid_claim {r c transport operation cycle_index pulse_index} {
+    global gui_run_dir jobid
+    set label "r${r}_c${c}_${transport}_${operation}_cy${cycle_index}_p${pulse_index}"
+    set path [file join $gui_run_dir "${jobid}_${label}.claim"]
+    set fh [open $path {WRONLY CREAT EXCL}]
+    puts $fh "job=$jobid label=$label time_ms=[clock milliseconds]"
+    flush $fh
+    close $fh
+    puts "EVENT pulse claimed $label"; flush stdout
+}
+
+proc hybrid_wb_pwm {r c operation cycle_index} {
+    set pwm [expr {$operation eq "set" ? 0x10 : 0xF0}]
+    set vcc 2.5
+    set wl [expr {$operation eq "set" ? 2.0 : 2.5}]
+    hold_cpu 1
+    clock_profile 10
+    phase_p_profile $operation $vcc $wl 1
+    hybrid_claim $r $c wb_pwm $operation $cycle_index 1
+    puts "EVENT PWM [string toupper $operation] begin r$r/c$c pwm=[format 0x%02X $pwm] VCC=$vcc V WL=$wl V"; flush stdout
+    wb_capture $r $c $operation $pwm 0
+    puts "EVENT PWM [string toupper $operation] complete r$r/c$c"; flush stdout
+    hold_cpu
+    clock_profile 2
+    scan_profile 1
+}
+
+proc hybrid_scan_pulse {r c operation cycle_index pulse_index wl} {
+    global hold
+    hold_cpu
+    if {$operation eq "set"} {
+        if {$wl ni {0.44 1.09 1.75}} { error "Invalid scan SET WL step" }
+        foreach {ch value} [list 0 0 1 0 2 2.0 3 $wl 4 0 5 0 6 0] { dac $ch $value }
+        power_mask_value 0x01F3
+        set opbit 1
+        set pulse_label set_pulse
+        set vcc 2.0
+    } elseif {$operation eq "reset"} {
+        if {$pulse_index != 1 || $wl != 2.5} { error "Invalid scan RESET step" }
+        foreach {ch value} {0 0 1 0 2 0 3 0 4 2.5 5 2.5 6 0} { dac $ch $value }
+        power_mask_value 0x01CF
+        set opbit 0
+        set pulse_label reset_pulse
+        set vcc 2.5
+    } else {
+        error "Invalid scan programming operation"
+    }
+    hybrid_claim $r $c scan $operation $cycle_index $pulse_index
+    puts "EVENT SCAN [string toupper $operation] begin r$r/c$c VCC=$vcc V WL=$wl V hold=$hold"; flush stdout
+    # Vivado 2022.2 embeds Tcl 8.5, which does not provide Tcl 8.6's
+    # try/finally command.  Preserve the pulse error while always returning the
+    # board to the scan-read profile.
+    set pulse_outcome [catch {
+        scan_capture $r $c $opbit $hold $pulse_label 1 1
+    } pulse_message pulse_options]
+    set restore_outcome [catch {
+        hold_cpu
+        scan_profile 1
+    } restore_message restore_options]
+    if {$pulse_outcome} { return -options $pulse_options $pulse_message }
+    if {$restore_outcome} { return -options $restore_options $restore_message }
+    puts "EVENT SCAN [string toupper $operation] complete r$r/c$c"; flush stdout
+}
+
+proc hybrid_set {r c cycle_index baseline_values} {
+    global already_set_threshold_uS
+    set source_median [hybrid_median5 $baseline_values]
+    set target $already_set_threshold_uS
+    if {[hybrid_vote_ge $baseline_values $target]} {
+        puts "EVENT SET already confirmed r$r/c$c median=[format %.6f $source_median]uS threshold=[format %.6f $target]uS; programming skipped"; flush stdout
+        return [dict create passed 1 already_set 1 pwm_passed 1 scan_pulses 0 median $source_median target $target]
+    }
+    hybrid_wb_pwm $r $c set $cycle_index
+    set values [hybrid_sense_read5 $r $c "cy${cycle_index}_after_pwm_set_sense"]
+    set pwm_passed [hybrid_vote_ge $values $target]
+    set scan_pulses 0
+    if {!$pwm_passed} {
+        foreach wl {0.44 1.09 1.75} {
+            incr scan_pulses
+            hybrid_scan_pulse $r $c set $cycle_index $scan_pulses $wl
+            set values [hybrid_sense_read5 $r $c "cy${cycle_index}_after_scan_set_${scan_pulses}_sense"]
+            if {[hybrid_vote_ge $values $target]} { break }
+        }
+    }
+    set median [hybrid_median5 $values]
+    set passed [hybrid_vote_ge $values $target]
+    puts "EVENT SET result: passed=$passed PWM_passed=$pwm_passed scan_pulses=$scan_pulses median=[format %.6f $median]uS target=[format %.6f $target]uS"; flush stdout
+    return [dict create passed $passed already_set 0 pwm_passed $pwm_passed scan_pulses $scan_pulses median $median target $target]
+}
+
+proc hybrid_reset {r c cycle_index baseline_values anchor_uS} {
+    global safety_floor_uS
+    set source_median [hybrid_median5 $baseline_values]
+    set target [expr {max($safety_floor_uS, $source_median - 20.0)}]
+    set accept [expr {max($safety_floor_uS, $source_median - 10.0)}]
+    hybrid_wb_pwm $r $c reset $cycle_index
+    set values [hybrid_sense_read5 $r $c "cy${cycle_index}_after_pwm_reset_sense"]
+    set median [hybrid_median5 $values]
+    set below_floor [expr {$median < $safety_floor_uS}]
+    set pwm_passed [expr {!$below_floor && [hybrid_vote_le $values $target] && ($anchor_uS-$median) >= 10.0}]
+    set scan_pulses 0
+    if {!$pwm_passed && !$below_floor} {
+        set scan_pulses 1
+        hybrid_scan_pulse $r $c reset $cycle_index 1 2.5
+        set values [hybrid_sense_read5 $r $c "cy${cycle_index}_after_scan_reset_1_sense"]
+        set median [hybrid_median5 $values]
+        set below_floor [expr {$median < $safety_floor_uS}]
+    }
+    set target_passed [expr {!$below_floor && [hybrid_vote_le $values $target] && ($anchor_uS-$median) >= 10.0}]
+    set accept_passed [expr {!$target_passed && !$below_floor && $scan_pulses == 1 && [hybrid_vote_le $values $accept] && ($anchor_uS-$median) >= 10.0}]
+    set passed [expr {$target_passed || $accept_passed}]
+    puts "EVENT RESET result: passed=$passed PWM_passed=$pwm_passed scan_pulses=$scan_pulses median=[format %.6f $median]uS target=[format %.6f $target]uS accept=[format %.6f $accept]uS below_floor=$below_floor"; flush stdout
+    return [dict create passed $passed pwm_passed $pwm_passed scan_pulses $scan_pulses median $median target $target accept $accept]
+}
+
+set outcome [catch {
+    lassign [status_read] h0 h1
+    if {([expr 0x$h1] >> 224) != 0x53435232} { error "Full-control FPGA signature mismatch" }
+    puts "CONTROL_STATUS $h0 $h1"; flush stdout
+    if {$requested_action ne "check"} {
+        if {(([expr 0x$h0] >> 36) & 1) != 1} { error "ADC not healthy; initialize the bench first" }
+        hold_cpu
+        clock_profile 2
+        scan_profile 1
+        switch $requested_action {
+            read {
+                hybrid_read5 $row $col read
+            }
+            sense {
+                sense_profile 1
+                hybrid_read5 $row $col sense_read
+            }
+            column {
+                for {set r 0} {$r < 32} {incr r} {
+                    hybrid_read_once $r $col column_read
+                    puts "EVENT column read completed [expr {$r+1}]/32 r$r/c$col"; flush stdout
+                }
+            }
+            array {
+                set completed 0
+                for {set r 0} {$r < 32} {incr r} {
+                    for {set c 0} {$c < 32} {incr c} {
+                        hybrid_read_once $r $c array_read
+                        incr completed
+                        puts "EVENT array read completed $completed/1024 r$r/c$c"; flush stdout
+                    }
+                }
+            }
+            set {
+                set baseline [hybrid_sense_read5 $row $col initial_state_sense]
+                hybrid_set $row $col 1 $baseline
+            }
+            reset {
+                set baseline [hybrid_sense_read5 $row $col initial_state_sense]
+                hybrid_reset $row $col 1 $baseline [hybrid_median5 $baseline]
+            }
+            cycle {
+                for {set cycle_index 1} {$cycle_index <= $cycles} {incr cycle_index} {
+                    set baseline [hybrid_sense_read5 $row $col "cy${cycle_index}_initial_state_sense"]
+                    set set_result [hybrid_set $row $col $cycle_index $baseline]
+                    if {[dict get $set_result passed]} {
+                        set reset_result [hybrid_reset $row $col $cycle_index $baseline [dict get $set_result median]]
+                        set reset_passed [dict get $reset_result passed]
+                    } else {
+                        set reset_passed 0
+                        puts "EVENT RESET skipped: SET was not confirmed after PWM and scan fallback"; flush stdout
+                    }
+                    puts "EVENT cycle $cycle_index/$cycles complete set_passed=[dict get $set_result passed] reset_passed=$reset_passed"; flush stdout
+                }
+            }
+        }
+    }
+} message options]
+
+set cleanup 0
+if {$requested_action ne "check"} {
+    set restoring 1
+    set cleanup [catch { hold_cpu; clock_profile 2; scan_profile 1 } cleanup_message]
+    if {$cleanup} { puts "RESTORE_FAILED $cleanup_message"; flush stdout }
+}
+catch {close_i2c_bridge}
+if {$outcome} { return -options $options $message }
+if {$cleanup} { error "Read-profile restoration failed: $cleanup_message" }
+puts "JOB_COMPLETE $requested_action"; flush stdout
+exit

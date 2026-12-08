@@ -4,6 +4,8 @@ This repo contains the scan-debug API, FPGA/Saleae setup files, and a local real
 
 The main API documentation is in [`api_v1/README.md`](api_v1/README.md). This top-level guide explains the GUI shown at `http://127.0.0.1:8765`.
 
+The ZedBoard/X1 hybrid WB-PWM plus scan-mode implementation is packaged separately in [`zedboard_hybrid_control/`](zedboard_hybrid_control/README.md). That package contains the synthesizable FPGA sources and prebuilt image, Caravel firmware sources and verified binary, the hardware controller, the local GUI, tests, and a complete operating procedure. Experiment data and machine-local run logs are intentionally excluded.
+
 ![Debug Monitor GUI](docs/images/gui-debug-monitor.png)
 
 ## Start The GUI

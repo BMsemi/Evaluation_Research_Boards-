@@ -1,0 +1,6 @@
+{
+  "ready": true,
+  "target": "zedboard",
+  "reason": "ZedBoard image, functional Caravel firmware, and ADC/DAC preflight verified",
+  "hashes": {}
+}

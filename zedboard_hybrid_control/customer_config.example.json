@@ -1,0 +1,16 @@
+{
+  "vivado": "C:/AMDDesignTools/2026.1/Vivado/bin/vivado.bat",
+  "hw_server_url": "localhost:3121",
+  "jtag_target": "REPLACE_WITH_TARGET_PRINTED_BY_TARGETS_COMMAND",
+  "board_id": "REPLACE_WITH_BOARD_SERIAL",
+  "chip_id": "REPLACE_WITH_INSTALLED_CHIP_ID",
+  "output_root": "runs",
+  "excluded_rows": [9],
+  "excluded_columns": [13],
+  "physical_checks": {
+    "vadj_measured_1p8V": false,
+    "management_i2c_3p3V_rework_verified": false,
+    "seven_external_100ohm_lvds_terminations_verified": false,
+    "R9_R10_R11_are_56ohm_and_sense_gain_is_7": false
+  }
+}

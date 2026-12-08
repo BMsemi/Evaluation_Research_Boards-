@@ -1,0 +1,48 @@
+{
+  "date": "2026-12-08",
+  "scope": "Offline only; no USB/JTAG access, FPGA synthesis or firmware compilation performed",
+  "unit_tests": {
+    "passed": 31,
+    "failed": 0
+  },
+  "archived_log_export": [
+    {
+      "target": "r23/c23",
+      "completed_cycles": 5,
+      "both_states_confirmed": 4,
+      "logical_programming_attempts": 18,
+      "raw_scan_frames": 9540,
+      "spatial_CSV_files": 32,
+      "rows_per_spatial_CSV": 32,
+      "reference_phase_failures": 4
+    },
+    {
+      "target": "r3/c30",
+      "completed_cycles": 5,
+      "both_states_confirmed": 4,
+      "logical_programming_attempts": 18,
+      "raw_scan_frames": 9540,
+      "spatial_CSV_files": 32,
+      "rows_per_spatial_CSV": 32,
+      "reference_phase_failures": 8
+    }
+  ],
+  "provenance_checks": {
+    "cycling_executable_lines_match_cc07d9d": true,
+    "Caravel_C_executable_body_matches_deployed_source": true,
+    "prebuilt_artifact_hashes_match_archives": true
+  },
+  "customer_adaptations_tested": [
+    "frozen protocol and target policy",
+    "no programming during screen",
+    "single-use programming claims",
+    "bounded fallbacks",
+    "reference failures retained",
+    "exact physical-check fields",
+    "no replay of requested jobs",
+    "zero-idle dispatch without intermediate read profile",
+    "startup 0.4-V DAC corrections",
+    "flash backup and readback through mock transport",
+    "partial log export"
+  ]
+}

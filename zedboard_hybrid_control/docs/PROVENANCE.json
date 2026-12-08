@@ -1,0 +1,51 @@
+{
+  "experiment_commit": "cc07d9d0f2c28808509a81695c04a6b692dcd558",
+  "runtime_origins": {
+    "controller/runtime/control_fresh.tcl": {
+      "commit": "cc07d9d0f2c28808509a81695c04a6b692dcd558",
+      "path": "TEST_Bench/chip5_r23c23_r3c30_cycling_0p4V_20261118/r23_c23/controller/runtime/control_fresh.tcl",
+      "original_sha256": "9adeef4b9e7511f94f46dab23ddc8db975efbf5745a51ef24c48e7ef615b13e6"
+    },
+    "controller/runtime/cycling.tcl": {
+      "commit": "cc07d9d0f2c28808509a81695c04a6b692dcd558",
+      "path": "TEST_Bench/chip5_r23c23_r3c30_cycling_0p4V_20261118/r23_c23/controller/runtime/cycling.tcl",
+      "original_sha256": "433ad03e11fc37ce8432c8f9c8808dcd46450acd81da4720e751f0ae7dbe828c"
+    },
+    "controller/runtime/cycling_main.tcl": {
+      "commit": "cc07d9d0f2c28808509a81695c04a6b692dcd558",
+      "path": "TEST_Bench/chip5_r23c23_r3c30_cycling_0p4V_20261118/r23_c23/controller/runtime/cycling_main.tcl",
+      "original_sha256": "451a947e0dce66f45d4cf8839d7a0e09d8e80f3dc2c9f4d17d58b1e71b853ccb"
+    },
+    "controller/runtime/scan_ramp.tcl": {
+      "commit": "cc07d9d0f2c28808509a81695c04a6b692dcd558",
+      "path": "TEST_Bench/chip5_r23c23_r3c30_cycling_0p4V_20261118/r23_c23/controller/runtime/scan_ramp.tcl",
+      "original_sha256": "a7cd33835dc16f3421e85d6fd503849715d59a371a2660a2768834c15761e229"
+    },
+    "controller/runtime/i2c_host.tcl": {
+      "commit": "cc07d9d0f2c28808509a81695c04a6b692dcd558",
+      "path": "TEST_Bench/chip5_r23c23_r3c30_cycling_0p4V_20261118/r23_c23/controller/runtime/i2c_host.tcl",
+      "original_sha256": "c4e56c4754a1e1e84fccbeb7fc9e7a5d8ae2d03f108b11f679c06cb42187e691"
+    },
+    "controller/runtime/assert_clock.tcl": {
+      "commit": "cc07d9d0f2c28808509a81695c04a6b692dcd558",
+      "path": "TEST_Bench/chip5_r23c23_r3c30_cycling_0p4V_20261118/r23_c23/controller/runtime/assert_clock.tcl",
+      "original_sha256": "ae21b5e2aa5a944b26c008ad8ebda973fa9f4110069cc2ce420c80aea9529908"
+    },
+    "controller/runtime/initialize.tcl": {
+      "commit": "cc07d9d0f2c28808509a81695c04a6b692dcd558",
+      "path": "TEST_Bench/chip5_r23c23_r3c30_cycling_0p4V_20261118/r23_c23/controller/runtime/initialize.tcl",
+      "original_sha256": "2969e67a1641031b295fa267c8c1f2c1fbf24da67725b198feca0d2583784b39"
+    }
+  },
+  "fpga_source": "Evaluation_Research_Boards-/FMC_Eval_Board/experiments/wb_pwm_forming_20261111/controller",
+  "firmware_source_sha256": "58d967e3f4e6711d384e2e2d6fd6d5860d5218cb7f4c33bfbcad1a3f4bdc8e00",
+  "firmware_bin_sha256": "649437dc7e8c00f8b0e82057a8b928a55dc9a5b9e404d3b9bd0a751fbe976911",
+  "adaptations": [
+    "Portable local configuration and launcher",
+    "Comments and customer documentation",
+    "Single BIT load before VIO discovery on a cold FPGA",
+    "Startup read rails lowered from hardware default 0.5 V to 0.4 V",
+    "Explicit optional zero-idle action; original cycling profiles unchanged"
+  ],
+  "validation_scope": "Offline software validation only; no new hardware run or new FPGA synthesis performed for this package"
+}

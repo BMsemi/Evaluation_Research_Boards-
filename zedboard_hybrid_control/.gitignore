@@ -1,0 +1,15 @@
+customer_config.json
+.venv/
+runs/
+evidence/*.jou
+evidence/*.log
+evidence/gui_*.txt
+__pycache__/
+*.py[cod]
+firmware/rebuilt/
+firmware/evidence/
+fpga/build_from_source/
+fpga/vivado_project/
+*.jou
+*.log
+.Xil/

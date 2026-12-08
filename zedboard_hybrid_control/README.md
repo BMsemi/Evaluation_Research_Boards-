@@ -137,11 +137,11 @@ Continue only after `CARAVEL_SCAN_FLASH_VERIFIED` is reported.
 
 ## Start the GUI
 
-Set the Vivado path and exact ZedBoard JTAG target:
+Program and initialize the FPGA before starting the GUI. The launcher reads the
+Vivado path, hardware-server address, and exact JTAG target from
+`customer_config.json`.
 
 ```powershell
-$env:SENSEEVAL_VIVADO = 'C:/Xilinx/Vivado/2022.2/bin/vivado.bat'
-$env:SENSEEVAL_HW_TARGET = 'localhost:3121/xilinx_tcf/Digilent/REPLACE_WITH_SERIAL'
 powershell -ExecutionPolicy Bypass -File gui/start_gui.ps1
 ```
 

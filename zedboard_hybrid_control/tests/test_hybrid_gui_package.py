@@ -45,6 +45,13 @@ class HybridGuiPackageTests(unittest.TestCase):
         self.assertEqual((2.5, 2.0), (result["set_v"], result["set_wl"]))
         self.assertEqual((2.5, 2.5), (result["reset_v"], result["reset_wl"]))
 
+    def test_gui_launcher_uses_customer_configuration(self):
+        text = (PACKAGE / "gui" / "start_gui.ps1").read_text()
+        self.assertIn('"customer_config.json"', text)
+        self.assertIn("ConvertFrom-Json", text)
+        self.assertIn("$config.vivado", text)
+        self.assertIn("$config.jtag_target", text)
+
 
 if __name__ == "__main__":
     unittest.main()

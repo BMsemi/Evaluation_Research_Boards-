@@ -1,0 +1,3 @@
+# Linux/Ubuntu FT232H housekeeping transport. Also requires the OS libusb-1.0 library.
+pyftdi>=0.55,<0.60
+pyusb>=1.2,<2

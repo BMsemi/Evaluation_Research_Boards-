@@ -1,10 +1,13 @@
-# ZedBoard chip-2 hybrid controller used by the local GUI and AI runner.
+# ZedBoard chip-2 FPGA runtime controller used by the local GUI and AI runner.
 #
 # Public GUI operations remain read/set/reset/cycle/column/array.  The hidden
 # sense operation is read-only and is available for diagnostic AI runs.
 # Programming is
 # internally ordered as scan-read -> WB PWM -> scan-read -> bounded scan
 # fallback -> scan-read.  The GUI does not expose the transport choice.
+# Every cycle is deliberately RESET first and SET second.  This leaves the
+# requested cycle endpoint in SET while preserving a comparable five-read
+# verification record after each programming direction.
 #
 # Fixed rails (never exceeded):
 #   SCAN READ:  DAC2 VCC_SET=0.4 V, DAC3 WL_SET=2.5 V; all other operation rails=0 V
@@ -204,9 +207,11 @@ proc hybrid_set {r c cycle_index baseline_values} {
     global already_set_threshold_uS
     set source_median [hybrid_median5 $baseline_values]
     set target $already_set_threshold_uS
+    # SET eligibility is decided only from the first pre-SET five-read state.
+    # Later reads verify this fixed target; they never become a new baseline.
     if {[hybrid_vote_ge $baseline_values $target]} {
         puts "EVENT SET already confirmed r$r/c$c median=[format %.6f $source_median]uS threshold=[format %.6f $target]uS; programming skipped"; flush stdout
-        return [dict create passed 1 already_set 1 pwm_passed 0 pwm_pulses 0 scan_pulses 0 median $source_median target $target]
+        return [dict create passed 1 already_set 1 protected 1 pwm_passed 0 pwm_pulses 0 scan_pulses 0 median $source_median target $target values $baseline_values]
     }
     set values $baseline_values
     set pwm_pulses 0
@@ -229,8 +234,8 @@ proc hybrid_set {r c cycle_index baseline_values} {
     }
     set median [hybrid_median5 $values]
     set passed [hybrid_vote_ge $values $target]
-    puts "EVENT SET result: passed=$passed PWM_passed=$pwm_passed pwm_pulses=$pwm_pulses scan_pulses=$scan_pulses median=[format %.6f $median]uS target=[format %.6f $target]uS"; flush stdout
-    return [dict create passed $passed already_set 0 pwm_passed $pwm_passed pwm_pulses $pwm_pulses scan_pulses $scan_pulses median $median target $target]
+    puts "EVENT SET result: passed=$passed PWM_passed=$pwm_passed pwm_pulses=$pwm_pulses scan_pulses=$scan_pulses median=[format %.6f $median]uS target=[format %.6f $target]uS initial_set_guard=1"; flush stdout
+    return [dict create passed $passed already_set 0 protected 0 pwm_passed $pwm_passed pwm_pulses $pwm_pulses scan_pulses $scan_pulses median $median target $target values $values]
 }
 
 proc hybrid_reset {r c cycle_index baseline_values anchor_uS} {
@@ -238,24 +243,29 @@ proc hybrid_reset {r c cycle_index baseline_values anchor_uS} {
     set source_median [hybrid_median5 $baseline_values]
     set target [expr {max($safety_floor_uS, $source_median - 20.0)}]
     set accept [expr {max($safety_floor_uS, $source_median - 10.0)}]
+    # The safety floor is an eligibility guard on the first pre-RESET state,
+    # not a lower bound on successful post-pulse readings.  Never pulse a cell
+    # that is already at or below the floor.
+    if {$source_median <= $safety_floor_uS} {
+        puts "EVENT RESET already protected r$r/c$c initial_median=[format %.6f $source_median]uS safety_floor=[format %.6f $safety_floor_uS]uS; programming skipped"; flush stdout
+        return [dict create passed 1 already_reset 1 protected 1 pwm_passed 0 pwm_pulses 0 scan_pulses 0 median $source_median target $target accept $accept values $baseline_values]
+    }
     hybrid_wb_pwm $r $c reset $cycle_index
     set values [hybrid_sense_read5 $r $c "cy${cycle_index}_after_pwm_reset_sense"]
     set median [hybrid_median5 $values]
-    set below_floor [expr {$median < $safety_floor_uS}]
-    set pwm_passed [expr {!$below_floor && [hybrid_vote_le $values $target] && ($anchor_uS-$median) >= 10.0}]
+    set pwm_passed [expr {[hybrid_vote_le $values $target] && ($anchor_uS-$median) >= 10.0}]
     set scan_pulses 0
-    if {!$pwm_passed && !$below_floor} {
+    if {!$pwm_passed} {
         set scan_pulses 1
         hybrid_scan_pulse $r $c reset $cycle_index 1 2.5
         set values [hybrid_sense_read5 $r $c "cy${cycle_index}_after_scan_reset_1_sense"]
         set median [hybrid_median5 $values]
-        set below_floor [expr {$median < $safety_floor_uS}]
     }
-    set target_passed [expr {!$below_floor && [hybrid_vote_le $values $target] && ($anchor_uS-$median) >= 10.0}]
-    set accept_passed [expr {!$target_passed && !$below_floor && $scan_pulses == 1 && [hybrid_vote_le $values $accept] && ($anchor_uS-$median) >= 10.0}]
+    set target_passed [expr {[hybrid_vote_le $values $target] && ($anchor_uS-$median) >= 10.0}]
+    set accept_passed [expr {!$target_passed && $scan_pulses == 1 && [hybrid_vote_le $values $accept] && ($anchor_uS-$median) >= 10.0}]
     set passed [expr {$target_passed || $accept_passed}]
-    puts "EVENT RESET result: passed=$passed PWM_passed=$pwm_passed scan_pulses=$scan_pulses median=[format %.6f $median]uS target=[format %.6f $target]uS accept=[format %.6f $accept]uS below_floor=$below_floor"; flush stdout
-    return [dict create passed $passed pwm_passed $pwm_passed scan_pulses $scan_pulses median $median target $target accept $accept]
+    puts "EVENT RESET result: passed=$passed PWM_passed=$pwm_passed scan_pulses=$scan_pulses median=[format %.6f $median]uS target=[format %.6f $target]uS accept=[format %.6f $accept]uS initial_safety_pass=1"; flush stdout
+    return [dict create passed $passed already_reset 0 protected 0 pwm_passed $pwm_passed pwm_pulses 1 scan_pulses $scan_pulses median $median target $target accept $accept values $values]
 }
 
 set outcome [catch {
@@ -302,15 +312,12 @@ set outcome [catch {
             cycle {
                 for {set cycle_index 1} {$cycle_index <= $cycles} {incr cycle_index} {
                     set baseline [hybrid_sense_read5 $row $col "cy${cycle_index}_initial_state_sense"]
-                    set set_result [hybrid_set $row $col $cycle_index $baseline]
-                    if {[dict get $set_result passed]} {
-                        set reset_result [hybrid_reset $row $col $cycle_index $baseline [dict get $set_result median]]
-                        set reset_passed [dict get $reset_result passed]
-                    } else {
-                        set reset_passed 0
-                        puts "EVENT RESET skipped: SET was not confirmed after PWM and scan fallback"; flush stdout
-                    }
-                    puts "EVENT cycle $cycle_index/$cycles complete set_passed=[dict get $set_result passed] reset_passed=$reset_passed"; flush stdout
+                    # A cycle always starts in the RESET direction and ends in
+                    # the SET direction.  The SET baseline is the five-read
+                    # state returned by RESET, not a newly rebased threshold.
+                    set reset_result [hybrid_reset $row $col $cycle_index $baseline [hybrid_median5 $baseline]]
+                    set set_result [hybrid_set $row $col $cycle_index [dict get $reset_result values]]
+                    puts "EVENT cycle $cycle_index/$cycles complete reset_passed=[dict get $reset_result passed] set_passed=[dict get $set_result passed] reset_median=[format %.6f [dict get $reset_result median]]uS set_median=[format %.6f [dict get $set_result median]]uS"; flush stdout
                 }
             }
         }

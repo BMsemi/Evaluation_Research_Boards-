@@ -156,7 +156,7 @@ proc cycling_wb {r c op cycle} {
 # Bounded scan fallback only: SET uses at most three WL steps; RESET uses one 2.5-V pulse. No unbounded ramp.
 proc cycling_scan {r c op cycle index v wl} {
  cycling_target_require $r $c
- if {($op eq "set" && ($v!=2.0 || $index<1 || $index>3 || $wl!=[lindex {0.44 1.09 1.75} [expr {$index-1}]])) || ($op eq "reset" && ($v!=2.5 || $wl!=2.5 || $index!=1))} {error "Scan fallback settings mismatch"}
+ if {($op eq "set" && ($v!=2.0 || $index<1 || $index>3 || $wl!=[lindex {0.44 1.09 1.75} [expr {$index-1}]])) || ($op eq "reset" && ($v!=3.0 || $wl!=2.5 || $index!=1))} {error "Scan fallback settings mismatch"}
  set label "c${cycle}_scan_${op}_$index"
  set before [cycling_reads $r $c "${label}_pre"]
  cycling_entry $before $op
@@ -233,7 +233,7 @@ proc cycling_run {r c {start_cycle 1}} {
   } else {
    set q [cycling_wb $r $c reset $cycle]
    if {![cycling_state reset $q]} {
-    set q [cycling_scan $r $c reset $cycle 1 2.5 2.5];set scan_reset_count 1
+    set q [cycling_scan $r $c reset $cycle 1 3.0 2.5];set scan_reset_count 1
    }
    set reset_met [cycling_state reset $q]
    set after_reset [cycling_cross $r $c "c${cycle}_after_reset"]

@@ -25,7 +25,7 @@ def validate(data):
         if type(p[key]) not in (int,float) or not math.isfinite(p[key]) or not 0 <= p[key] <= 3:
             raise ValueError(f"{key} must be 0–3.0 V")
     if (p["set_v"], p["set_wl"], p["reset_v"], p["reset_wl"]) != (2.0, 1.75, 2.5, 2.5):
-        raise ValueError("Hybrid SET uses VCC 2.0 V and WL 0.44/1.09/1.75 V; RESET uses 2.5/2.5 V")
+        raise ValueError("Hybrid SET uses VCC 2.0 V and WL 0.44/1.09/1.75 V; WB RESET uses 2.5/2.5 V and scan RESET uses DAC2 SL 3.0 V / WL 2.5 V")
     if p["hold"] != 2400:
         raise ValueError("Hybrid programming pulse length is fixed at 2400 clocks (1.2 ms)")
     if type(p["dry_run"]) is not bool:

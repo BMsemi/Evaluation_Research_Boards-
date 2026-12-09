@@ -266,7 +266,7 @@ scan_profile
 """
         )
         with self.assertRaises(TclError):
-            t.call("cycling_scan", 7, 23, "reset", 1, 1, 2.5, 2.5)
+            t.call("cycling_scan", 7, 23, "reset", 1, 1, 3.0, 2.5)
         t.eval("cycling_read_profile_require")
         self.assertEqual(int(t.getvar("cycling_scan_pulse")), 0)
 

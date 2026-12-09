@@ -131,7 +131,7 @@ when an active operation must be cancelled, and wait for rail restoration.
 | WB PWM SET | VCC_SET / WL_SET | 2.0 V | 0.44, 1.09, then 1.75 V | 10 MHz |
 | Scan SET | VCC_SET / WL_SET | 2.0 V | 0.44, 1.09, then 1.75 V | 2 MHz |
 | WB PWM RESET | VCC_RESET / WL_RESET | 2.5 V | 2.5 V | 10 MHz |
-| Scan RESET (`OP_SET=0`) | VCC_SET / WL_SET | 2.5 V | 2.5 V | 2 MHz |
+| Scan RESET (`OP_SET=0`) | DAC2 SL/VCC_SET / DAC3 WL_SET | 3.0 V | 2.5 V | 2 MHz |
 
 The controller enforces these limits. Scan-debug READ, SET, and RESET use only
 the shared VCC_SET/WL_SET lines. Every initial and post-pulse state read uses

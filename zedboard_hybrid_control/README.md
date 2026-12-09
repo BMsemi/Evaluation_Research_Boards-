@@ -44,7 +44,7 @@ Power must be off while inserting or removing the FMC board or chip.
 | WB PWM SET | 0 V | 0 V | 2.0 V | 0.44, 1.09, then 1.75 V | 0 V | 0 V | 10 MHz |
 | Scan SET | 0 V | 0 V | 2.0 V | 0.44, 1.09, or 1.75 V | 0 V | 0 V | 2 MHz |
 | WB PWM RESET | 0 V | 0 V | 0 V | 0 V | 2.5 V | 2.5 V | 10 MHz |
-| Scan RESET (`OP_SET=0`) | 0 V | 0 V | 2.5 V | 2.5 V | 0 V | 0 V | 2 MHz |
+| Scan RESET (`OP_SET=0`) | 0 V | 0 V | 3.0 V on DAC2/SL | 2.5 V | 0 V | 0 V | 2 MHz |
 
 Programming settings:
 
@@ -76,8 +76,8 @@ at 0.4/2.5 V. The same profile is used after SET and RESET.
 1. Read the selected cell.
 2. Apply WB PWM RESET.
 3. Read the cell again.
-4. If RESET is not confirmed, apply one scan RESET pulse on the shared
-   `VCC_SET`/`WL_SET` lines with `OP_SET=0`.
+4. If RESET is not confirmed, apply one scan RESET pulse with DAC2/SL at
+   3.0 V, DAC3/WL at 2.5 V, and `OP_SET=0`.
 5. Read the cell again and report the result.
 
 ### Cycle

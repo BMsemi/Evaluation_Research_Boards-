@@ -11,7 +11,7 @@
 #   PWM SET:    DAC2 VCC_SET=2.0 V, DAC3 WL_SET=0.44/1.09/1.75 V; others=0 V
 #   SCAN SET:   DAC2 VCC_SET=2.0 V, DAC3 WL_SET=0.44/1.09/1.75 V; others=0 V
 #   PWM RESET:  DAC5 VCC_RESET=2.5 V, DAC4 WL_RESET=2.5 V; others=0 V
-#   SCAN RESET: DAC2 VCC_SET=2.5 V, DAC3 WL_SET=2.5 V, OP_SET=0; others=0 V
+#   SCAN RESET: DAC2 SL/VCC_SET=3.0 V, DAC3 WL_SET=2.5 V, OP_SET=0; others=0 V
 # Established PWM codes are SET=0x10 and RESET=0xF0.
 
 if {$argc != 10} { error "Expected: mode row col setV setWL resetV resetWL hold cycles jobID" }
@@ -175,11 +175,11 @@ proc hybrid_scan_pulse {r c operation cycle_index pulse_index wl} {
         set vcc 2.0
     } elseif {$operation eq "reset"} {
         if {$pulse_index != 1 || $wl != 2.5} { error "Invalid scan RESET step" }
-        foreach {ch value} {0 0 1 0 2 2.5 3 2.5 4 0 5 0 6 0} { dac $ch $value }
+        foreach {ch value} {0 0 1 0 2 3.0 3 2.5 4 0 5 0 6 0} { dac $ch $value }
         power_mask_value 0x01F3
         set opbit 0
         set pulse_label reset_pulse
-        set vcc 2.5
+        set vcc 3.0
     } else {
         error "Invalid scan programming operation"
     }

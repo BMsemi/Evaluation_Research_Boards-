@@ -81,7 +81,7 @@ def plan(p):
             "clock_mhz":10 if m.startswith("wb_") else 2,
             "vdda1_v":3.0,"vccd2_v":1.8,"fmc_vadj_v":1.8,
             "pulse_ms":p["hold"]/2000,
-            "read_profile":"scan only: VCC_READ 0.4 V, WL_READ 2.5 V; SET/RESET rails 0 V",
+            "read_profile":"scan only on shared SET rails: VCC_SET 0.4 V, WL_SET 2.5 V; all other operation rails 0 V",
             "program_order":"initial 2-MHz sense read; skip SET if already confirmed; otherwise WB PWM SET at WL 0.44/1.09/1.75 V with verification and early stop; repeat the same scan SET grid only if all PWM levels fail",
             "decision_policy":"five-read median/vote; SET confirmed at >=200 µS; RESET baseline -20 µS; exhausted RESET accepts baseline -10 µS",
             "note":"Plan only; no hardware access or synthetic measurements."}

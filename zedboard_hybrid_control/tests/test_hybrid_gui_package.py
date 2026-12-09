@@ -30,16 +30,22 @@ class HybridGuiPackageTests(unittest.TestCase):
         self.assertIn("PWM SET:    DAC2 VCC_SET=2.0 V, DAC3 WL_SET=0.44/1.09/1.75 V", text)
         self.assertIn("SCAN SET:   DAC2 VCC_SET=2.0 V, DAC3 WL_SET=0.44/1.09/1.75 V", text)
         self.assertIn("PWM RESET:  DAC5 VCC_RESET=2.5 V, DAC4 WL_RESET=2.5 V", text)
+        self.assertIn("SCAN RESET: DAC2 VCC_SET=2.5 V, DAC3 WL_SET=2.5 V, OP_SET=0", text)
         self.assertIn("set pwm [expr {$operation eq \"set\" ? 0x10 : 0xF0}]", text)
         self.assertGreaterEqual(text.count("foreach wl {0.44 1.09 1.75}"), 2)
         self.assertIn("pwm_pulses", text)
         self.assertIn(
-            "DAC_PROFILE hybrid_read d0=0.4 d1=2.5 d2=0.4 d3=2.5 "
+            "DAC_PROFILE hybrid_read d0=0 d1=0 d2=0.4 d3=2.5 "
             "d4=0 d5=0 d6=0",
             text,
         )
         self.assertNotIn(
-            "DAC_PROFILE hybrid_read d0=0.4 d1=2.5 d2=0 d3=0", text
+            "DAC_PROFILE hybrid_read d0=0.4 d1=2.5", text
+        )
+        self.assertIn(
+            "foreach {ch value} {0 0 1 0 2 2.5 3 2.5 4 0 5 0 6 0} { dac $ch $value }\n"
+            "        power_mask_value 0x01F3",
+            text,
         )
         self.assertIn("clock_profile 10", text)
         self.assertIn("clock_profile 2", text)

@@ -125,17 +125,17 @@ when an active operation must be cancelled, and wait for rail restoration.
 
 ## Operating limits
 
-| Operation | VCC | WL | Clock |
-|---|---:|---:|---:|
-| Scan Read / state verification | 0.4 V | 2.5 V | 2 MHz |
-| WB PWM SET | 2.0 V | 0.44, 1.09, then 1.75 V | 10 MHz |
-| Scan SET | 2.0 V | 0.44, 1.09, then 1.75 V | 2 MHz |
-| WB PWM RESET | 2.5 V | 2.5 V | 10 MHz |
-| Scan RESET | 2.5 V | 2.5 V | 2 MHz |
+| Operation | Rail pair | VCC | WL | Clock |
+|---|---|---:|---:|---:|
+| Scan Read / state verification | VCC_SET / WL_SET | 0.4 V | 2.5 V | 2 MHz |
+| WB PWM SET | VCC_SET / WL_SET | 2.0 V | 0.44, 1.09, then 1.75 V | 10 MHz |
+| Scan SET | VCC_SET / WL_SET | 2.0 V | 0.44, 1.09, then 1.75 V | 2 MHz |
+| WB PWM RESET | VCC_RESET / WL_RESET | 2.5 V | 2.5 V | 10 MHz |
+| Scan RESET (`OP_SET=0`) | VCC_SET / WL_SET | 2.5 V | 2.5 V | 2 MHz |
 
-The controller enforces these limits. Every initial and post-pulse state read
-uses the same non-disturbing 0.4 V scan-sense profile; RESET rails remain at
-0 V during reads.
+The controller enforces these limits. Scan-debug READ, SET, and RESET use only
+the shared VCC_SET/WL_SET lines. Every initial and post-pulse state read uses
+the same non-disturbing 0.4 V scan-sense profile.
 
 ## Finish safely
 

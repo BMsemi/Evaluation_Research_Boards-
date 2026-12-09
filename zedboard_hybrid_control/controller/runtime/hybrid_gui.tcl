@@ -7,12 +7,11 @@
 # fallback -> scan-read.  The GUI does not expose the transport choice.
 #
 # Fixed rails (never exceeded):
-#   READ/SENSE: DAC0 VCC_READ=0.4 V, DAC1 WL_READ=2.5 V;
-#               DAC2 VCC_SET_SENSE=0.4 V, DAC3 WL_SET_SENSE=2.5 V; RESET rails=0 V
+#   SCAN READ:  DAC2 VCC_SET=0.4 V, DAC3 WL_SET=2.5 V; all other operation rails=0 V
 #   PWM SET:    DAC2 VCC_SET=2.0 V, DAC3 WL_SET=0.44/1.09/1.75 V; others=0 V
 #   SCAN SET:   DAC2 VCC_SET=2.0 V, DAC3 WL_SET=0.44/1.09/1.75 V; others=0 V
 #   PWM RESET:  DAC5 VCC_RESET=2.5 V, DAC4 WL_RESET=2.5 V; others=0 V
-#   SCAN RESET: DAC5 VCC_RESET=2.5 V, DAC4 WL_RESET=2.5 V; others=0 V
+#   SCAN RESET: DAC2 VCC_SET=2.5 V, DAC3 WL_SET=2.5 V, OP_SET=0; others=0 V
 # Established PWM codes are SET=0x10 and RESET=0xF0.
 
 if {$argc != 10} { error "Expected: mode row col setV setWL resetV resetWL hold cycles jobID" }
@@ -68,18 +67,18 @@ set safety_floor_uS 102.0
 set already_set_threshold_uS 200.0
 set read_voltage_v 0.4
 
-# Override the base 0.5-V profile with the fixed, non-programming 0.4-V
-# SET/R10 sense profile.  This same profile is used for initial reads and every
+# Scan-debug READ, SET, and RESET share DAC2 VCC_SET and DAC3 WL_SET.  This
+# fixed, non-programming read profile is used for initial reads and every
 # post-pulse verification so displayed conductance values are comparable.
 rename scan_profile base_scan_profile
 proc scan_profile {{cpu_already_held 0}} {
     if {$cpu_already_held ni {0 1}} { error "Invalid CPU-held flag" }
     if {!$cpu_already_held} { hold_cpu }
-    foreach {ch value} {0 0.4 1 2.5 2 0.4 3 2.5 4 0 5 0 6 0 9 0.9 10 0.9 11 0.6 12 1.6 13 1.0} {
+    foreach {ch value} {0 0 1 0 2 0.4 3 2.5 4 0 5 0 6 0 9 0.9 10 0.9 11 0.6 12 1.6 13 1.0} {
         dac $ch $value
     }
     power_mask_value 0x01D0
-    puts "DAC_PROFILE hybrid_read d0=0.4 d1=2.5 d2=0.4 d3=2.5 d4=0 d5=0 d6=0 mask=0x01D0"; flush stdout
+    puts "DAC_PROFILE hybrid_read d0=0 d1=0 d2=0.4 d3=2.5 d4=0 d5=0 d6=0 mask=0x01D0"; flush stdout
 }
 
 # Read-only diagnostic profile for the SET/R10 sense path.  No scan or WB
@@ -88,11 +87,11 @@ proc scan_profile {{cpu_already_held 0}} {
 proc sense_profile {{cpu_already_held 0}} {
     if {$cpu_already_held ni {0 1}} { error "Invalid CPU-held flag" }
     if {!$cpu_already_held} { hold_cpu }
-    foreach {ch value} {0 0.4 1 2.5 2 0.4 3 2.5 4 0 5 0 6 0 9 0.9 10 0.9 11 0.6 12 1.6 13 1.0} {
+    foreach {ch value} {0 0 1 0 2 0.4 3 2.5 4 0 5 0 6 0 9 0.9 10 0.9 11 0.6 12 1.6 13 1.0} {
         dac $ch $value
     }
     power_mask_value 0x01D0
-    puts "DAC_PROFILE sense_read d0=0.4 d1=2.5 d2=0.4 d3=2.5 d4=0 d5=0 d6=0 mask=0x01D0"; flush stdout
+    puts "DAC_PROFILE sense_read d0=0 d1=0 d2=0.4 d3=2.5 d4=0 d5=0 d6=0 mask=0x01D0"; flush stdout
 }
 
 proc hybrid_median5 {values} { return [lindex [lsort -real $values] 2] }
@@ -176,8 +175,8 @@ proc hybrid_scan_pulse {r c operation cycle_index pulse_index wl} {
         set vcc 2.0
     } elseif {$operation eq "reset"} {
         if {$pulse_index != 1 || $wl != 2.5} { error "Invalid scan RESET step" }
-        foreach {ch value} {0 0 1 0 2 0 3 0 4 2.5 5 2.5 6 0} { dac $ch $value }
-        power_mask_value 0x01CF
+        foreach {ch value} {0 0 1 0 2 2.5 3 2.5 4 0 5 0 6 0} { dac $ch $value }
+        power_mask_value 0x01F3
         set opbit 0
         set pulse_label reset_pulse
         set vcc 2.5

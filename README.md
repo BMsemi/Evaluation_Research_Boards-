@@ -116,7 +116,7 @@ http://127.0.0.1:8765/
 | Read | Reads the selected cell using scan mode |
 | Read Column | Reads all 32 cells in the selected column |
 | Read Array | Reads the complete 32 × 32 array |
-| SET | Uses WB PWM SET, verifies the cell, then uses bounded scan SET if required |
+| SET | Tries WB PWM SET at all three WL levels with verification, then repeats the same bounded scan SET grid if required |
 | RESET | Uses WB PWM RESET, verifies the cell, then uses bounded scan RESET if required |
 | Cycle | Performs SET followed by RESET for the selected cell |
 
@@ -128,7 +128,7 @@ when an active operation must be cancelled, and wait for rail restoration.
 | Operation | VCC | WL | Clock |
 |---|---:|---:|---:|
 | Scan Read / state verification | 0.4 V | 2.5 V | 2 MHz |
-| WB PWM SET | 2.5 V | 2.0 V | 10 MHz |
+| WB PWM SET | 2.0 V | 0.44, 1.09, then 1.75 V | 10 MHz |
 | Scan SET | 2.0 V | 0.44, 1.09, then 1.75 V | 2 MHz |
 | WB PWM RESET | 2.5 V | 2.5 V | 10 MHz |
 | Scan RESET | 2.5 V | 2.5 V | 2 MHz |

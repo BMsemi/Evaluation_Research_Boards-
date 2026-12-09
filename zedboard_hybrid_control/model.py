@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 MODES = ["read", "set", "reset", "cycle", "column", "array", "check"]
 PATHS = ["READ / R9", "RESET / R11", "SET / R10", "ADC4", "ADC5"]
-DEFAULTS = dict(mode="read", row=0, col=0, set_v=2.5, set_wl=2.0,
+DEFAULTS = dict(mode="read", row=0, col=0, set_v=2.0, set_wl=1.75,
                 reset_v=2.5, reset_wl=2.5, hold=2400, cycles=1, dry_run=True,
                 weight_matrix=[[1, 0], [0, 1]], input_vector=[1, 1],
                 program_matrix=False, program_start=0)
@@ -24,8 +24,8 @@ def validate(data):
     for key in ("set_v", "set_wl", "reset_v", "reset_wl"):
         if type(p[key]) not in (int,float) or not math.isfinite(p[key]) or not 0 <= p[key] <= 3:
             raise ValueError(f"{key} must be 0–3.0 V")
-    if (p["set_v"], p["set_wl"], p["reset_v"], p["reset_wl"]) != (2.5, 2.0, 2.5, 2.5):
-        raise ValueError("Hybrid operation rails are fixed at PWM SET 2.5/2.0 V and RESET 2.5/2.5 V")
+    if (p["set_v"], p["set_wl"], p["reset_v"], p["reset_wl"]) != (2.0, 1.75, 2.5, 2.5):
+        raise ValueError("Hybrid SET uses VCC 2.0 V and WL 0.44/1.09/1.75 V; RESET uses 2.5/2.5 V")
     if p["hold"] != 2400:
         raise ValueError("Hybrid programming pulse length is fixed at 2400 clocks (1.2 ms)")
     if type(p["dry_run"]) is not bool:
@@ -82,7 +82,7 @@ def plan(p):
             "vdda1_v":3.0,"vccd2_v":1.8,"fmc_vadj_v":1.8,
             "pulse_ms":p["hold"]/2000,
             "read_profile":"scan only: VCC_READ 0.4 V, WL_READ 2.5 V; SET/RESET rails 0 V",
-            "program_order":"initial 2-MHz sense read; skip SET if already confirmed; otherwise WB PWM; sense read; bounded scan fallback only if state is not confirmed; sense read",
+            "program_order":"initial 2-MHz sense read; skip SET if already confirmed; otherwise WB PWM SET at WL 0.44/1.09/1.75 V with verification and early stop; repeat the same scan SET grid only if all PWM levels fail",
             "decision_policy":"five-read median/vote; SET confirmed at >=200 µS; RESET baseline -20 µS; exhausted RESET accepts baseline -10 µS",
             "note":"Plan only; no hardware access or synthetic measurements."}
 

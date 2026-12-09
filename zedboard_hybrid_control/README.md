@@ -41,7 +41,7 @@ Power must be off while inserting or removing the FMC board or chip.
 | Operation | VCC_READ | WL_READ | VCC_SET | WL_SET | VCC_RESET | WL_RESET | Clock |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Read / state verification | 0.4 V | 2.5 V | 0.4 V sense | 2.5 V sense | 0 V | 0 V | 2 MHz |
-| WB PWM SET | 0 V | 0 V | 2.5 V | 2.0 V | 0 V | 0 V | 10 MHz |
+| WB PWM SET | 0 V | 0 V | 2.0 V | 0.44, 1.09, then 1.75 V | 0 V | 0 V | 10 MHz |
 | Scan SET | 0 V | 0 V | 2.0 V | 0.44, 1.09, or 1.75 V | 0 V | 0 V | 2 MHz |
 | WB PWM RESET | 0 V | 0 V | 0 V | 0 V | 2.5 V | 2.5 V | 10 MHz |
 | Scan RESET | 0 V | 0 V | 0 V | 0 V | 2.5 V | 2.5 V | 2 MHz |
@@ -66,9 +66,9 @@ sense profile used for post-SET and post-RESET verification.
 ### SET
 
 1. Read the selected cell.
-2. Apply WB PWM SET.
-3. Read the cell again.
-4. If SET is not confirmed, apply the scan SET steps in increasing WL order.
+2. Apply WB PWM SET at WL 0.44, 1.09, then 1.75 V.
+3. Read after every PWM step and stop when SET is confirmed.
+4. If all three PWM steps fail, repeat the same three WL levels using scan SET.
 5. Read after every scan SET step and stop when SET is confirmed.
 
 ### RESET

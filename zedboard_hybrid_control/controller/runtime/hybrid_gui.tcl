@@ -9,7 +9,7 @@
 # Fixed rails (never exceeded):
 #   READ/SENSE: DAC0 VCC_READ=0.4 V, DAC1 WL_READ=2.5 V;
 #               DAC2 VCC_SET_SENSE=0.4 V, DAC3 WL_SET_SENSE=2.5 V; RESET rails=0 V
-#   PWM SET:    DAC2 VCC_SET=2.5 V, DAC3 WL_SET=2.0 V; others=0 V
+#   PWM SET:    DAC2 VCC_SET=2.0 V, DAC3 WL_SET=0.44/1.09/1.75 V; others=0 V
 #   SCAN SET:   DAC2 VCC_SET=2.0 V, DAC3 WL_SET=0.44/1.09/1.75 V; others=0 V
 #   PWM RESET:  DAC5 VCC_RESET=2.5 V, DAC4 WL_RESET=2.5 V; others=0 V
 #   SCAN RESET: DAC5 VCC_RESET=2.5 V, DAC4 WL_RESET=2.5 V; others=0 V
@@ -23,8 +23,8 @@ if {$requested_action ni {check read sense column array set reset cycle}} {
 foreach v [list $row $col] {
     if {![string is integer -strict $v] || $v < 0 || $v > 31} { error "Cell outside 32x32" }
 }
-if {$setv != 2.5 || $setwl != 2.0 || $resetv != 2.5 || $resetwl != 2.5} {
-    error "Hybrid GUI rails are fixed at PWM SET 2.5/2.0 V and RESET 2.5/2.5 V"
+if {$setv != 2.0 || $setwl != 1.75 || $resetv != 2.5 || $resetwl != 2.5} {
+    error "Hybrid GUI rails require SET VCC 2.0 V / WL max 1.75 V and RESET 2.5/2.5 V"
 }
 if {![string is integer -strict $hold] || $hold != 2400 ||
     ![string is integer -strict $cycles] || $cycles < 1 || $cycles > 10 ||
@@ -139,14 +139,23 @@ proc hybrid_claim {r c transport operation cycle_index pulse_index} {
     puts "EVENT pulse claimed $label"; flush stdout
 }
 
-proc hybrid_wb_pwm {r c operation cycle_index} {
+proc hybrid_wb_pwm {r c operation cycle_index {pulse_index 1} {set_wl {}}} {
     set pwm [expr {$operation eq "set" ? 0x10 : 0xF0}]
-    set vcc 2.5
-    set wl [expr {$operation eq "set" ? 2.0 : 2.5}]
+    if {$operation eq "set"} {
+        if {$set_wl ni {0.44 1.09 1.75}} { error "Invalid PWM SET WL step" }
+        set vcc 2.0
+        set wl $set_wl
+    } elseif {$operation eq "reset"} {
+        if {$pulse_index != 1 || $set_wl ne {}} { error "Invalid PWM RESET step" }
+        set vcc 2.5
+        set wl 2.5
+    } else {
+        error "Invalid PWM programming operation"
+    }
     hold_cpu 1
     clock_profile 10
     phase_p_profile $operation $vcc $wl 1
-    hybrid_claim $r $c wb_pwm $operation $cycle_index 1
+    hybrid_claim $r $c wb_pwm $operation $cycle_index $pulse_index
     puts "EVENT PWM [string toupper $operation] begin r$r/c$c pwm=[format 0x%02X $pwm] VCC=$vcc V WL=$wl V"; flush stdout
     wb_capture $r $c $operation $pwm 0
     puts "EVENT PWM [string toupper $operation] complete r$r/c$c"; flush stdout
@@ -198,11 +207,18 @@ proc hybrid_set {r c cycle_index baseline_values} {
     set target $already_set_threshold_uS
     if {[hybrid_vote_ge $baseline_values $target]} {
         puts "EVENT SET already confirmed r$r/c$c median=[format %.6f $source_median]uS threshold=[format %.6f $target]uS; programming skipped"; flush stdout
-        return [dict create passed 1 already_set 1 pwm_passed 1 scan_pulses 0 median $source_median target $target]
+        return [dict create passed 1 already_set 1 pwm_passed 0 pwm_pulses 0 scan_pulses 0 median $source_median target $target]
     }
-    hybrid_wb_pwm $r $c set $cycle_index
-    set values [hybrid_sense_read5 $r $c "cy${cycle_index}_after_pwm_set_sense"]
-    set pwm_passed [hybrid_vote_ge $values $target]
+    set values $baseline_values
+    set pwm_pulses 0
+    set pwm_passed 0
+    foreach wl {0.44 1.09 1.75} {
+        incr pwm_pulses
+        hybrid_wb_pwm $r $c set $cycle_index $pwm_pulses $wl
+        set values [hybrid_sense_read5 $r $c "cy${cycle_index}_after_pwm_set_${pwm_pulses}_sense"]
+        set pwm_passed [hybrid_vote_ge $values $target]
+        if {$pwm_passed} { break }
+    }
     set scan_pulses 0
     if {!$pwm_passed} {
         foreach wl {0.44 1.09 1.75} {
@@ -214,8 +230,8 @@ proc hybrid_set {r c cycle_index baseline_values} {
     }
     set median [hybrid_median5 $values]
     set passed [hybrid_vote_ge $values $target]
-    puts "EVENT SET result: passed=$passed PWM_passed=$pwm_passed scan_pulses=$scan_pulses median=[format %.6f $median]uS target=[format %.6f $target]uS"; flush stdout
-    return [dict create passed $passed already_set 0 pwm_passed $pwm_passed scan_pulses $scan_pulses median $median target $target]
+    puts "EVENT SET result: passed=$passed PWM_passed=$pwm_passed pwm_pulses=$pwm_pulses scan_pulses=$scan_pulses median=[format %.6f $median]uS target=[format %.6f $target]uS"; flush stdout
+    return [dict create passed $passed already_set 0 pwm_passed $pwm_passed pwm_pulses $pwm_pulses scan_pulses $scan_pulses median $median target $target]
 }
 
 proc hybrid_reset {r c cycle_index baseline_values anchor_uS} {

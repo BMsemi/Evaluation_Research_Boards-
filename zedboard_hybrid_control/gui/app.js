@@ -38,7 +38,29 @@ function rampMetadata(row) {
   const op=String(row.operation).match(/^(?:before|after|confirm)_(set|reset)/)?.[1];
   return m&&op?{op,step:Number(m[1]),v:Number(m[2])/1000,wl:Number(m[3])/1000}:null;
 }
-function adaptScan(row, job, ramp=null) {
+// Programming pulses and verification reads arrive as separate history rows.
+// Match each pulse only to its immediately following read so the GUI can show
+// the correct cycle number, WL step, transport, and voltage bar.
+function hybridPulseStage(rows, index, transport, operation) {
+  const prefix=transport==="wb"?"pwm":"scan";
+  const pattern=operation==="set"
+    ? new RegExp(`^cy(\\d+)_after_${prefix}_set_(\\d+)_sense_1$`)
+    : new RegExp(`^cy(\\d+)_after_${prefix}_reset(?:_1)?_sense_1$`);
+  for(let i=index+1;i<rows.length;i+=1){
+    const match=String(rows[i]?.operation||"").match(pattern);
+    if(match)return {cycle:Number(match[1]),step:operation==="set"?Number(match[2]):1};
+    if(rows[i]?.kind==="wb" || /^(set|reset)_pulse$/.test(String(rows[i]?.operation||"")))break;
+  }
+  return {cycle:null,step:null};
+}
+// Mirror the controller's hard limits for display only.  The controller is the
+// authority that applies and validates these rails on the physical board.
+function hybridPulseRails(operation, transport, stage, parameters={}) {
+  if(operation==="reset")return {vcc:transport==="scan"?3.0:2.5,wl:2.5};
+  const setWl=[0.44,1.09,1.75];
+  return {vcc:2.0,wl:setWl[(stage?.step||0)-1]??parameters.set_wl??1.75};
+}
+function adaptScan(row, job, ramp=null, pulseStage=null) {
   const pulse = /^(set|reset)_pulse$/.test(row.operation);
   const operation = pulse ? row.operation.split("_")[0] : "read";
   const label=row.operation.split("__")[0].replace(/_(met|limit)$/,"");
@@ -46,28 +68,47 @@ function adaptScan(row, job, ramp=null) {
   const ch = row.channels?.[2];
   const ok = !row.clipped && !ch?.clipped && Number.isFinite(ch?.delta_current_ua);
   const p = job?.parameters || {};
+  const rails=pulse?hybridPulseRails(operation,"scan",pulseStage,p):null;
   return {
     cellAddress: {row: row.row, col: row.col}, operation, stage, job_id: row.job_id,
     ramp: Boolean(ramp || rampMetadata(row)), programOperation: ramp?.op,
-    packet: row.packet, time: row.time, ok,
+    packet: row.packet, time: row.time, ok, transport:pulse?"scan":null,
+    cycle:pulseStage?.cycle??null, pulseStep:pulseStage?.step??null,
     current_uA: !pulse && ok ? ch.delta_current_ua : null,
-    vcc_set_V: ramp?.v ?? (pulse ? p[`${operation}_v`] : 0.4),
-    vcc_wl_set_V: ramp?.wl ?? (pulse ? p[`${operation}_wl`] : 2.5),
+    vcc_set_V: ramp?.v ?? (pulse ? rails.vcc : 0.4),
+    vcc_wl_set_V: ramp?.wl ?? (pulse ? rails.wl : 2.5),
+  };
+}
+function adaptWbPulse(row, job, pulseStage) {
+  const operation=String(row.operation);
+  const rails=hybridPulseRails(operation,"wb",pulseStage,job?.parameters||{});
+  return {
+    cellAddress:{row:row.row,col:row.col}, operation,
+    stage:`wb_pwm_${operation}_pulse`, job_id:row.job_id,
+    packet:row.packet, time:row.time, ok:true, transport:"wb",
+    cycle:pulseStage?.cycle??null, pulseStep:pulseStage?.step??null,
+    current_uA:null, vcc_set_V:rails.vcc, vcc_wl_set_V:rails.wl,
   };
 }
 function rowsFor(s) {
   const jobs = new Map(s.jobs.map(j => [j.id, j]));
   const rails = new Map();
-  return s.history.filter(r => r.kind === "scan")
-    .sort((a,b)=>Date.parse(a.time)-Date.parse(b.time))
-    .map(r => {
+  // Include both scan pulses and WB PWM pulses.  Keeping only scan history hid
+  // the first part of hybrid SET/RESET operations from the voltage plot.
+  const source=s.history
+    .filter(r => r.kind === "scan" || (r.kind === "wb" && ["set","reset"].includes(r.operation)))
+    .sort((a,b)=>Date.parse(a.time)-Date.parse(b.time));
+  return source.map((r,index) => {
+      if(r.kind==="wb")return adaptWbPulse(r,jobs.get(r.job_id),hybridPulseStage(source,index,"wb",r.operation));
       const meta=rampMetadata(r);
       if(meta)rails.set(`${r.job_id}:${meta.op}`,meta);
       // Compound PROGRAM_STEP results carry the operation and requested rails
       // in their own after_<op>__s..._v..._wl... label.  Pass that parsed
       // metadata directly; looking it up by the first word ("after") loses
       // the SET/RESET identity and makes the voltage bar disappear.
-      return adaptScan(r,jobs.get(r.job_id),meta);
+      const operation=/^(set|reset)_pulse$/.test(r.operation)?r.operation.split("_")[0]:null;
+      const pulseStage=operation?hybridPulseStage(source,index,"scan",operation):null;
+      return adaptScan(r,jobs.get(r.job_id),meta,pulseStage);
     });
 }
 function ensureGrid() {
@@ -215,10 +256,12 @@ function render(s) {
   state.lastSummary=summary;
   renderHeatmap(all,last);renderChart(summary);highlight();
   const points=buildPulseSeries(rows),valid=points.filter(p=>Number.isFinite(p.current)&&p.current>0);
+  const setPulses=points.filter(p=>p.op==="set").length;
+  const resetPulses=points.filter(p=>p.op==="reset").length;
   const plotRange=conductancePlotRange();
-  $("traceSummary").textContent=`${valid.length} measured point${valid.length===1?"":"s"} · log scale · ${formatConductanceTick(plotRange.min)}–${formatConductanceTick(plotRange.max)} µS`;
+  $("traceSummary").textContent=`${valid.length} measured point${valid.length===1?"":"s"} · SET ${setPulses} pulse${setPulses===1?"":"s"} · RESET ${resetPulses} pulse${resetPulses===1?"":"s"} · ${formatConductanceTick(plotRange.min)}–${formatConductanceTick(plotRange.max)} µS`;
   $("traceNote").textContent=rows.length
-    ? "Estimated G = SET-path ΔI / 0.4 V · 56 Ω, gain 7 nominal · programming transport is selected automatically. Nonpositive readings are omitted from the log plot."
+    ? "Estimated G = SET-path ΔI / 0.4 V · every WB PWM and scan pulse is shown below: SET is negative, RESET is positive. Nonpositive readings are omitted from the log plot."
     : raw?.kind==="wb"?"This WB run has no ADC conductance trace. UART/TDC results appear in API return. Select a scan run to view its Read Trace.":"Run Read or select a saved scan run to view measured data.";
 }
 function modeChanged() {
@@ -408,8 +451,9 @@ function buildPulseSeries(history) {
       });
     }
   }
-  // Keep a full bounded ramp cycle visible, including its initial confirmations.
-  return pulses.slice(rows.some(row=>row.ramp)?-512:-80);
+  // Keep complete five-cycle hybrid runs visible. The former 80-point window
+  // discarded cycle-1 SET and the first RESET pulses in long runs.
+  return pulses.slice(-512);
 }
 
 function signedVoltage(row) {

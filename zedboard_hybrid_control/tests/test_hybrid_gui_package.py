@@ -27,10 +27,26 @@ class HybridGuiPackageTests(unittest.TestCase):
 
     def test_fixed_hybrid_policy(self):
         text = CONTROLLER.read_text()
-        self.assertIn("PWM SET:    DAC2 VCC_SET=2.5 V, DAC3 WL_SET=2.0 V", text)
+        self.assertIn("PWM SET:    DAC2 VCC_SET=2.0 V, DAC3 WL_SET=0.44/1.09/1.75 V", text)
         self.assertIn("SCAN SET:   DAC2 VCC_SET=2.0 V, DAC3 WL_SET=0.44/1.09/1.75 V", text)
         self.assertIn("PWM RESET:  DAC5 VCC_RESET=2.5 V, DAC4 WL_RESET=2.5 V", text)
+        self.assertIn("SCAN RESET: DAC2 SL/VCC_SET=3.0 V, DAC3 WL_SET=2.5 V, OP_SET=0", text)
         self.assertIn("set pwm [expr {$operation eq \"set\" ? 0x10 : 0xF0}]", text)
+        self.assertGreaterEqual(text.count("foreach wl {0.44 1.09 1.75}"), 2)
+        self.assertIn("pwm_pulses", text)
+        self.assertIn(
+            "DAC_PROFILE hybrid_read d0=0 d1=0 d2=0.4 d3=2.5 "
+            "d4=0 d5=0 d6=0",
+            text,
+        )
+        self.assertNotIn(
+            "DAC_PROFILE hybrid_read d0=0.4 d1=2.5", text
+        )
+        self.assertIn(
+            "foreach {ch value} {0 0 1 0 2 3.0 3 2.5 4 0 5 0 6 0} { dac $ch $value }\n"
+            "        power_mask_value 0x01F3",
+            text,
+        )
         self.assertIn("clock_profile 10", text)
         self.assertIn("clock_profile 2", text)
 
@@ -42,7 +58,7 @@ class HybridGuiPackageTests(unittest.TestCase):
         finally:
             sys.path.pop(0)
         self.assertEqual("read", result["mode"])
-        self.assertEqual((2.5, 2.0), (result["set_v"], result["set_wl"]))
+        self.assertEqual((2.0, 1.75), (result["set_v"], result["set_wl"]))
         self.assertEqual((2.5, 2.5), (result["reset_v"], result["reset_wl"]))
 
     def test_gui_launcher_uses_customer_configuration(self):

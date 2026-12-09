@@ -45,9 +45,11 @@ proc sample_median {v} {return [lindex [lsort -real $v] [expr {[llength $v]/2}]]
     def test_read_profile_actual_codes(self):
         t = self.dut()
         t.eval("scan_profile;cycling_read_profile_require")
-        self.assertEqual(int(t.eval("dict get $cycling_dac 0")), 5243)
-        self.assertEqual(int(t.eval("dict get $cycling_dac 1")), 32768)
-        for channel in (2, 3, 4, 5, 6):
+        self.assertEqual(int(t.eval("dict get $cycling_dac 0")), 0)
+        self.assertEqual(int(t.eval("dict get $cycling_dac 1")), 0)
+        self.assertEqual(int(t.eval("dict get $cycling_dac 2")), 5243)
+        self.assertEqual(int(t.eval("dict get $cycling_dac 3")), 32768)
+        for channel in (4, 5, 6):
             self.assertEqual(int(t.eval(f"dict get $cycling_dac {channel}")), 0)
 
     def test_reject_05_macro_and_hidden_ramps(self):
@@ -264,7 +266,7 @@ scan_profile
 """
         )
         with self.assertRaises(TclError):
-            t.call("cycling_scan", 7, 23, "reset", 1, 1, 2.5, 2.5)
+            t.call("cycling_scan", 7, 23, "reset", 1, 1, 3.0, 2.5)
         t.eval("cycling_read_profile_require")
         self.assertEqual(int(t.getvar("cycling_scan_pulse")), 0)
 

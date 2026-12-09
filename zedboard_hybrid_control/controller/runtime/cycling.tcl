@@ -5,9 +5,10 @@ rename command cycling_original_command
 set cycling_dac [dict create]
 set cycling_scan_pulse 0
 set cycling_pulse_permission 0
-# Check the exact 0.4-V DAC codes before every scan read. This prevents reading at a leftover programming voltage.
+# Check the exact 0.4-V DAC codes before every scan read. Scan-debug uses only
+# the shared DAC2 VCC_SET and DAC3 WL_SET lines for READ, SET, and RESET.
 proc cycling_read_profile_require {} {
- foreach {ch code} {0 5243 1 32768 2 0 3 0 4 0 5 0 6 0 9 11796 10 11796 11 7864 12 20972 13 13107 mask 464} {
+ foreach {ch code} {0 0 1 0 2 5243 3 32768 4 0 5 0 6 0 9 11796 10 11796 11 7864 12 20972 13 13107 mask 464} {
   if {![dict exists $::cycling_dac $ch] || [dict get $::cycling_dac $ch]!=$code} {
    error "0.4-V read profile not established: DAC $ch"
   }
@@ -38,14 +39,14 @@ proc command {op payload {timeout 6000}} {
  }
  return $result
 }
-# Scan-only READ profile. All SET and RESET rails are explicitly zero.
+# Scan-only READ profile on the shared VCC_SET/WL_SET lines.
 proc scan_profile {{cpu_already_held 0}} {
  if {$cpu_already_held ni {0 1}} {error "Invalid CPU-held flag"}
  if {!$cpu_already_held} {hold_cpu}
- foreach {ch value} {0 0.4 1 2.5 2 0 3 0 4 0 5 0 6 0 9 0.9 10 0.9 11 0.6 12 1.6 13 1.0} {dac $ch $value}
+ foreach {ch value} {0 0 1 0 2 0.4 3 2.5 4 0 5 0 6 0 9 0.9 10 0.9 11 0.6 12 1.6 13 1.0} {dac $ch $value}
  power_mask_value 0x01D0
  cycling_read_profile_require
- puts "DAC_PROFILE cycling_read read_v=0.4 d0=0.4 d1=2.5 d2=0 d3=0 d4=0 d5=0 d6=0 mask=0x01D0";flush stdout
+ puts "DAC_PROFILE cycling_read read_v=0.4 d0=0 d1=0 d2=0.4 d3=2.5 d4=0 d5=0 d6=0 mask=0x01D0";flush stdout
 }
 proc cycling_target_require {r c} {
  if {[list $r $c] ne $::cycling_target} {error "Frozen cycling target mismatch"}
@@ -155,18 +156,13 @@ proc cycling_wb {r c op cycle} {
 # Bounded scan fallback only: SET uses at most three WL steps; RESET uses one 2.5-V pulse. No unbounded ramp.
 proc cycling_scan {r c op cycle index v wl} {
  cycling_target_require $r $c
- if {($op eq "set" && ($v!=2.0 || $index<1 || $index>3 || $wl!=[lindex {0.44 1.09 1.75} [expr {$index-1}]])) || ($op eq "reset" && ($v!=2.5 || $wl!=2.5 || $index!=1))} {error "Scan fallback settings mismatch"}
+ if {($op eq "set" && ($v!=2.0 || $index<1 || $index>3 || $wl!=[lindex {0.44 1.09 1.75} [expr {$index-1}]])) || ($op eq "reset" && ($v!=3.0 || $wl!=2.5 || $index!=1))} {error "Scan fallback settings mismatch"}
  set label "c${cycle}_scan_${op}_$index"
  set before [cycling_reads $r $c "${label}_pre"]
  cycling_entry $before $op
  hold_cpu
- if {$op eq "set"} {
-  foreach {ch value} [list 0 0 1 0 2 $v 3 $wl 4 0 5 0 6 0] {dac $ch $value}
-  power_mask_value 0x01F3
- } else {
-  foreach {ch value} [list 0 0 1 0 2 0 3 0 4 $wl 5 $v 6 0] {dac $ch $value}
-  power_mask_value 0x01CF
- }
+ foreach {ch value} [list 0 0 1 0 2 $v 3 $wl 4 0 5 0 6 0] {dac $ch $value}
+ power_mask_value 0x01F3
  cycling_claim $label
  puts "CYCLING_PULSE_BEGIN label=$label mode=scan operation=$op voltage=$v wl=$wl hold=2400 clock_mhz=2 time_ms=[clock milliseconds]";flush stdout
  set ::cycling_scan_pulse 1
@@ -237,7 +233,7 @@ proc cycling_run {r c {start_cycle 1}} {
   } else {
    set q [cycling_wb $r $c reset $cycle]
    if {![cycling_state reset $q]} {
-    set q [cycling_scan $r $c reset $cycle 1 2.5 2.5];set scan_reset_count 1
+    set q [cycling_scan $r $c reset $cycle 1 3.0 2.5];set scan_reset_count 1
    }
    set reset_met [cycling_state reset $q]
    set after_reset [cycling_cross $r $c "c${cycle}_after_reset"]

@@ -40,7 +40,7 @@ Power must be off while inserting or removing the FMC board or chip.
 
 | Operation | VCC_READ | WL_READ | VCC_SET | WL_SET | VCC_RESET | WL_RESET | Clock |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Read | 0.4 V | 2.5 V | 0 V | 0 V | 0 V | 0 V | 2 MHz |
+| Read / state verification | 0.4 V | 2.5 V | 0.4 V sense | 2.5 V sense | 0 V | 0 V | 2 MHz |
 | WB PWM SET | 0 V | 0 V | 2.5 V | 2.0 V | 0 V | 0 V | 10 MHz |
 | Scan SET | 0 V | 0 V | 2.0 V | 0.44, 1.09, or 1.75 V | 0 V | 0 V | 2 MHz |
 | WB PWM RESET | 0 V | 0 V | 0 V | 0 V | 2.5 V | 2.5 V | 10 MHz |
@@ -60,7 +60,8 @@ The controller does not permit voltages above the values shown in the table.
 
 ### Read
 
-All cell and array reads use scan mode.
+All cell and array reads use scan mode with the same non-disturbing 0.4 V
+sense profile used for post-SET and post-RESET verification.
 
 ### SET
 

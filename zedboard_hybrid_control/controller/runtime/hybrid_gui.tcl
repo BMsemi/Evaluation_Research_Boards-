@@ -7,7 +7,8 @@
 # fallback -> scan-read.  The GUI does not expose the transport choice.
 #
 # Fixed rails (never exceeded):
-#   READ:       DAC0 VCC_READ=0.4 V, DAC1 WL_READ=2.5 V; DAC2..6=0 V
+#   READ/SENSE: DAC0 VCC_READ=0.4 V, DAC1 WL_READ=2.5 V;
+#               DAC2 VCC_SET_SENSE=0.4 V, DAC3 WL_SET_SENSE=2.5 V; RESET rails=0 V
 #   PWM SET:    DAC2 VCC_SET=2.5 V, DAC3 WL_SET=2.0 V; others=0 V
 #   SCAN SET:   DAC2 VCC_SET=2.0 V, DAC3 WL_SET=0.44/1.09/1.75 V; others=0 V
 #   PWM RESET:  DAC5 VCC_RESET=2.5 V, DAC4 WL_RESET=2.5 V; others=0 V
@@ -67,22 +68,23 @@ set safety_floor_uS 102.0
 set already_set_threshold_uS 200.0
 set read_voltage_v 0.4
 
-# Override the base 0.5-V profile with the user's fixed 0.4-V scan-only read
-# profile.  All SET/RESET rails are written to zero before every read.
+# Override the base 0.5-V profile with the fixed, non-programming 0.4-V
+# SET/R10 sense profile.  This same profile is used for initial reads and every
+# post-pulse verification so displayed conductance values are comparable.
 rename scan_profile base_scan_profile
 proc scan_profile {{cpu_already_held 0}} {
     if {$cpu_already_held ni {0 1}} { error "Invalid CPU-held flag" }
     if {!$cpu_already_held} { hold_cpu }
-    foreach {ch value} {0 0.4 1 2.5 2 0 3 0 4 0 5 0 6 0 9 0.9 10 0.9 11 0.6 12 1.6 13 1.0} {
+    foreach {ch value} {0 0.4 1 2.5 2 0.4 3 2.5 4 0 5 0 6 0 9 0.9 10 0.9 11 0.6 12 1.6 13 1.0} {
         dac $ch $value
     }
     power_mask_value 0x01D0
-    puts "DAC_PROFILE hybrid_read d0=0.4 d1=2.5 d2=0 d3=0 d4=0 d5=0 d6=0 mask=0x01D0"; flush stdout
+    puts "DAC_PROFILE hybrid_read d0=0.4 d1=2.5 d2=0.4 d3=2.5 d4=0 d5=0 d6=0 mask=0x01D0"; flush stdout
 }
 
 # Read-only diagnostic profile for the SET/R10 sense path.  No scan or WB
-# programming command is issued; the outer cleanup always restores
-# scan_profile with all SET/RESET rails at zero.
+# programming command is issued; the outer cleanup restores the same
+# low-voltage scan-read profile.
 proc sense_profile {{cpu_already_held 0}} {
     if {$cpu_already_held ni {0 1}} { error "Invalid CPU-held flag" }
     if {!$cpu_already_held} { hold_cpu }

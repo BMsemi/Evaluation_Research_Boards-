@@ -127,13 +127,15 @@ when an active operation must be cancelled, and wait for rail restoration.
 
 | Operation | VCC | WL | Clock |
 |---|---:|---:|---:|
-| Scan Read | 0.4 V | 2.5 V | 2 MHz |
+| Scan Read / state verification | 0.4 V | 2.5 V | 2 MHz |
 | WB PWM SET | 2.5 V | 2.0 V | 10 MHz |
 | Scan SET | 2.0 V | 0.44, 1.09, then 1.75 V | 2 MHz |
 | WB PWM RESET | 2.5 V | 2.5 V | 10 MHz |
 | Scan RESET | 2.5 V | 2.5 V | 2 MHz |
 
-The controller enforces these limits. Unused programming rails are set to 0 V.
+The controller enforces these limits. Every initial and post-pulse state read
+uses the same non-disturbing 0.4 V scan-sense profile; RESET rails remain at
+0 V during reads.
 
 ## Finish safely
 

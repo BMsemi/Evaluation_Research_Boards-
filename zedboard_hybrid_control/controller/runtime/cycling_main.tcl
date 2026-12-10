@@ -1,12 +1,6 @@
-# The explicit idle command is separate from the historical experiment.
-# Experiment completion still restores the original 0.4-V profile for reproducibility.
-proc customer_zero_idle {} {
- hold_cpu
- foreach ch {4 3 1 0 2 5 6} {dac $ch 0}
- power_mask_value 0x01D0
- puts "CUSTOMER_ZERO_IDLE DAC0_to_DAC6=0 CPU_held=1 physical_voltage_unverified=1"
- flush stdout
-}
+# Standby is deliberately narrower than a read or programming profile.
+# standby_profile writes only DAC2/3/4/5/14 and preserves every other DAC.
+proc customer_standby {} { standby_profile }
 lassign [status_read] h0 h1
 set startup_receipt [expr 0x$h1]
 if {($startup_receipt>>224)!=0x53435232} {
@@ -21,7 +15,7 @@ set outcome [catch {
  if {$action ne "customer_idle" && (([expr 0x$h0]>>36)&1)!=1} {error "ADC unhealthy; no programming"}
  clock_profile 2
  if {$action eq "customer_idle"} {
-  customer_zero_idle
+  customer_standby
  } elseif {$action eq "cycling_screen"} {
   scan_profile 1
   cycling_screen
@@ -31,7 +25,7 @@ set outcome [catch {
  } else {error "Invalid cycling action"}
 } message options]
 set restoring 1
-set cleanup [catch {hold_cpu;clock_profile 2;if {$action eq "customer_idle"} {customer_zero_idle} else {scan_profile 1}} cleanup_message]
+set cleanup [catch {hold_cpu;clock_profile 2;standby_profile 1} cleanup_message]
 if {$cleanup} {puts "RESTORE_FAILED $cleanup_message";flush stdout}
 close_i2c_bridge
 if {$outcome} {error $message}

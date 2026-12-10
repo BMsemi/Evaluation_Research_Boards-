@@ -56,6 +56,17 @@ Programming settings:
 
 The controller does not permit voltages above the values shown in the table.
 
+### Standby
+
+When no operation is running, the controller commands only these outputs to
+0 V: DAC2 `VCC_SET`, DAC3 `WL_SET`, DAC4 `WL_RESET`, DAC5 `VCC_RESET`, and
+DAC14 `VDDA1`. It does not write DAC0/1, DAC6, DAC9-13, DAC15 `VCCD2`, or the
+power mask during standby. VDDA1 is raised to 3.0 V for an active operation
+and returned to 0 V afterward.
+
+The DAC has no readback. Controller receipts confirm transmitted commands,
+not physical voltage measurements.
+
 ## Operation procedure
 
 ### Read
@@ -65,25 +76,34 @@ at 0.4/2.5 V. The same profile is used after SET and RESET.
 
 ### SET
 
-1. Read the selected cell.
-2. Apply WB PWM SET at WL 0.44, 1.09, then 1.75 V.
-3. Read after every PWM step and stop when SET is confirmed.
-4. If all three PWM steps fail, repeat the same three WL levels using scan SET.
-5. Read after every scan SET step and stop when SET is confirmed.
+1. Read the selected cell five times and keep that first state as the SET
+   reference. If at least four readings are already at or above 200 µS, report
+   SET as already confirmed and do not apply a pulse.
+2. Keep the SET target fixed at 200 µS; later verification reads do not create
+   a new baseline.
+3. Apply WB PWM SET at WL 0.44, 1.09, then 1.75 V.
+4. Read after every PWM step and stop when SET is confirmed.
+5. If all three PWM steps fail, repeat the same three WL levels using scan SET.
+6. Read after every scan SET step and stop when SET is confirmed.
 
 ### RESET
 
 1. Read the selected cell.
-2. Apply WB PWM RESET.
-3. Read the cell again.
-4. If RESET is not confirmed, apply one scan RESET pulse with DAC2/SL at
+2. Use that first pre-RESET median to set the target and check the 102 µS
+   safety floor. If the first median is at or below the floor, report the cell
+   as already protected and do not apply a pulse.
+3. Apply WB PWM RESET.
+4. Read the cell again. A result below 102 µS is allowed because the safety
+   floor is checked only on the first pre-RESET read.
+5. If RESET is not confirmed, apply one scan RESET pulse with DAC2/SL at
    3.0 V, DAC3/WL at 2.5 V, and `OP_SET=0`.
-5. Read the cell again and report the result.
+6. Read the cell again and report the result against the original target.
 
 ### Cycle
 
-The controller performs the complete SET procedure followed by the complete
-RESET procedure.
+Every cycle performs the complete RESET procedure first, followed by the
+complete SET procedure. A cycle is successful only when both directions are
+confirmed. Multi-cycle runs therefore end in SET.
 
 ## Verify the package
 

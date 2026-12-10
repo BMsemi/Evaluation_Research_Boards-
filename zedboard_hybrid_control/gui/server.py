@@ -200,7 +200,7 @@ def worker(job):
                     require_recovery(job,"SSH disconnected without confirmed cleanup; inspect the previous run before another operation.")
             if code or errors: raise RuntimeError("; ".join(errors[-3:]) or remote.failure_message())
             if not complete and p["mode"]!="check": raise RuntimeError("Missing completion/restoration confirmation")
-        with LOCK: job["state"]="completed"; STATE["message"]="Completed; scan read profile restored and CPU held." if p["mode"]!="check" else "Connection checked."
+        with LOCK: job["state"]="completed"; STATE["message"]="Completed; five-rail standby applied and CPU held." if p["mode"]!="check" else "Connection checked."
     except Exception as exc:
         with LOCK:
             job["state"]="cancelled" if job.get("cancel_requested") else "failed"

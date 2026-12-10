@@ -110,6 +110,10 @@ class CustomerToolsTests(unittest.TestCase):
 
     def test_idle_dispatch_never_applies_read_or_program_profile(self):
         t = Tcl()
+        control = (PACKAGE / "controller/runtime/control_fresh.tcl").read_text()
+        standby = control[
+            control.index("proc standby_profile") : control.index("proc phase_p_profile")
+        ]
         t.eval(
             """
 set action customer_idle;set calls {};set restoring 0
@@ -126,16 +130,18 @@ proc exit {} {}
 rename puts real_puts;proc puts {args} {}
 """
         )
+        t.eval(standby)
         t.eval((PACKAGE / "controller/runtime/cycling_main.tcl").read_text())
         calls = [t.splitlist(x) for x in t.splitlist(t.getvar("calls"))]
         writes = [x for x in calls if x[0] == "dac"]
-        self.assertEqual({int(x[1]) for x in writes}, set(range(7)))
+        self.assertEqual({int(x[1]) for x in writes}, {2, 3, 4, 5, 14})
         self.assertTrue(all(int(x[2]) == 0 for x in writes))
+        self.assertFalse(any(x[0] == "mask" for x in calls))
 
-    def test_startup_read_correction_issues_only_two_dac_writes(self):
+    def test_startup_enters_partial_standby_without_zeroing_other_dacs(self):
         source = (PACKAGE / "controller/runtime/initialize.tcl").read_text()
         correction = source[
-            source.index("proc startup_read_dac") : source.index("close_i2c_bridge")
+            source.index("proc startup_dac_write") : source.index("close_i2c_bridge")
         ]
         t = Tcl()
         t.eval(
@@ -150,12 +156,20 @@ rename puts real_puts;proc puts {args} {}
         )
         t.eval(correction)
         commands = [int(x, 16) for x in t.splitlist(t.getvar("writes"))]
-        self.assertEqual(len(commands), 2)
-        self.assertEqual([(x >> 58) & 15 for x in commands], [2, 2])
+        self.assertEqual(len(commands), 6)
+        self.assertEqual([(x >> 58) & 15 for x in commands], [2] * 6)
         self.assertEqual(
             [x & ((1 << 58) - 1) for x in commands],
-            [(0x10 << 16) | 5243, (0x12 << 16) | 5243],
+            [(0x10 << 16) | 5243]
+            + [((0x10 + ch) << 16) for ch in (2, 3, 4, 5, 14)],
         )
+
+    def test_vdda1_runtime_write_is_limited_to_standby_or_active_voltage(self):
+        engine = (PACKAGE / "fpga/rtl/cell_control_engine.v").read_text()
+        top = (PACKAGE / "fpga/rtl/zedboard_adc_test.v").read_text()
+        self.assertIn("f==24'h1E0000", engine)
+        self.assertIn("f==24'h1E9999", engine)
+        self.assertIn("5'd9: frame_for_index = 24'h1E0000", top)
 
     def test_export_retains_individual_steps_and_missing_reset(self):
         run.write_json(self.root / "session.json", dict(row=23, column=23))

@@ -25,6 +25,16 @@ class HybridGuiPackageTests(unittest.TestCase):
         self.assertNotIn("C:/Users/", text)
         self.assertNotIn("HostKeyAlias", text)
 
+    def test_trace_keeps_complete_hybrid_cycle_and_both_pulse_transports(self):
+        text = (PACKAGE / "gui" / "app.js").read_text()
+        self.assertIn('r.kind === "wb" && ["set","reset"].includes(r.operation)', text)
+        self.assertIn('transport:pulse?"scan":null', text)
+        self.assertIn('transport:"wb"', text)
+        self.assertIn('return pulses.slice(-512)', text)
+        self.assertNotIn('?-512:-80', text)
+        self.assertIn('SET ${setPulses} pulse', text)
+        self.assertIn('RESET ${resetPulses} pulse', text)
+
     def test_fixed_hybrid_policy(self):
         text = CONTROLLER.read_text()
         self.assertIn("PWM SET:    DAC2 VCC_SET=2.0 V, DAC3 WL_SET=0.44/1.09/1.75 V", text)
@@ -36,19 +46,36 @@ class HybridGuiPackageTests(unittest.TestCase):
         self.assertIn("pwm_pulses", text)
         self.assertIn(
             "DAC_PROFILE hybrid_read d0=0 d1=0 d2=0.4 d3=2.5 "
-            "d4=0 d5=0 d6=0",
+            "d4=0 d5=0 d6=0 d14_vdda1=3.0",
             text,
         )
         self.assertNotIn(
             "DAC_PROFILE hybrid_read d0=0.4 d1=2.5", text
         )
         self.assertIn(
-            "foreach {ch value} {0 0 1 0 2 3.0 3 2.5 4 0 5 0 6 0} { dac $ch $value }\n"
+            "foreach {ch value} {0 0 1 0 2 3.0 3 2.5 4 0 5 0 6 0 14 3.0} { dac $ch $value }\n"
             "        power_mask_value 0x01F3",
             text,
         )
+        self.assertGreaterEqual(text.count("14 3.0"), 4)
         self.assertIn("clock_profile 10", text)
         self.assertIn("clock_profile 2", text)
+        self.assertIn("SET eligibility is decided only from the first pre-SET", text)
+        self.assertIn("initial_set_guard=1", text)
+        self.assertIn("already_set 1 protected 1", text)
+        self.assertIn("if {$source_median <= $safety_floor_uS}", text)
+        self.assertIn("EVENT RESET already protected", text)
+        self.assertNotIn("!$below_floor", text)
+        self.assertIn("initial_safety_pass=1", text)
+
+    def test_cycle_order_is_reset_then_set(self):
+        text = CONTROLLER.read_text()
+        cycle = text[text.index("            cycle {"):]
+        reset_call = cycle.index("set reset_result [hybrid_reset")
+        set_call = cycle.index("set set_result [hybrid_set")
+        self.assertLess(reset_call, set_call)
+        self.assertIn("reset_median=", cycle)
+        self.assertIn("set_median=", cycle)
 
     def test_model_accepts_documented_defaults(self):
         sys.path.insert(0, str(PACKAGE))

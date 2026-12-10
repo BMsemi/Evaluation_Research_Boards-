@@ -400,7 +400,11 @@ proc command {op payload {timeout 6000}} {
 }
 proc hold_cpu {{wb 0}} { command 4 [expr {$wb<<57}] }
 proc dac {ch voltage} {
- if {$ch ni {0 1 2 3 4 5 6 9 10 11 12 13} || $voltage<0 || $voltage>3} { error "Protected DAC channel/value" }
+ if {$ch ni {0 1 2 3 4 5 6 9 10 11 12 13 14} || $voltage<0 || $voltage>3 ||
+     ($ch==14 && $voltage ni {0 0.0 3 3.0})} { error "Protected DAC channel/value" }
+ # VDDA1 is the only runtime-writable supply channel: it is restricted to
+ # exactly 0 V in standby or 3.0 V while an operation is active. VCCD2/DAC15
+ # remains inaccessible to runtime commands.
  # Floor the maximum code so even rounding cannot command above 3.0 V.
  command 2 [expr {(0x10+$ch)<<16 | min(39321,round($voltage*65536.0/5.0))}]
 }
@@ -441,6 +445,9 @@ proc dac_profile_local {kind {voltage 0.0}} {
 proc scan_profile {{cpu_already_held 0}} {
  if {$cpu_already_held ni {0 1}} { error "Invalid scan-profile CPU-held flag" }
  if {!$cpu_already_held} { hold_cpu }
+ # Bring up VDDA1 only for the active read/programming interval. The final
+ # standby profile returns it to 0 V without touching VCCD2 or bias channels.
+ dac 14 3.0
  # Explicit evaluation-board scan-read profile for DAC0..6.
  # DAC0/1 are READ, DAC2/3 mirror the proven scan path, DAC4 is WL_RESET,
  # DAC5 is VDDA2/RESET, and DAC6 remains unused and powered down.
@@ -448,9 +455,21 @@ proc scan_profile {{cpu_already_held 0}} {
  puts "DAC_PROFILE scan_read d0=0.5 d1=2.5 d2=0.5 d3=2.5 d4=0 d5=2.3 d6=0 mask=0x01D0"
  flush stdout
 }
+proc standby_profile {{cpu_already_held 0}} {
+ if {$cpu_already_held ni {0 1}} { error "Invalid standby-profile CPU-held flag" }
+ if {!$cpu_already_held} { hold_cpu }
+ # Zero only the four programming rails and VDDA1. Do not write DAC0/1
+ # (READ), DAC9..13 (reference/bias), DAC15 (VCCD2), or the power mask.
+ foreach ch {2 3 4 5 14} { dac $ch 0 }
+ puts "DAC_PROFILE standby d2_vcc_set=0 d3_wl_set=0 d4_wl_reset=0 d5_vcc_reset=0 d14_vdda1=0 untouched=d0,d1,d6,d9-d13,d15,power_mask"
+ flush stdout
+}
 proc phase_p_profile {op voltage {wl_voltage {}} {cpu_already_held 0}} {
  if {$cpu_already_held ni {0 1}} { error "Invalid Phase-P CPU-held flag" }
  if {!$cpu_already_held} { hold_cpu 1 }
+ # Phase-P may be entered by callers other than scan_profile; explicitly
+ # establish the active-operation VDDA1 rail before any cell pulse.
+ dac 14 3.0
  if {$wl_voltage eq {}} { set wl_voltage $voltage }
  foreach value [list $voltage $wl_voltage] {
   if {![string is double -strict $value] || $value<0 || $value>3.0} {

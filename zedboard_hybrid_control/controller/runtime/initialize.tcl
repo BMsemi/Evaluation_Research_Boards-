@@ -137,7 +137,7 @@ foreach {name wanted} {
     if {$actual != $wanted} { error "Unexpected controller state $name" }
 }
 puts "DAC_SCAN_SPI_SEQUENCE_COMPLETED"
-puts "TARGETS: DAC0=0.5 DAC1=2.5 DAC2=0.5 DAC3=2.5 DAC5=2.3 DAC9=0.9 DAC10=0.9 DAC11=0.6 DAC12=1.6 DAC13=1.0 DAC14=3.0 DAC15=1.8 V"
+puts "TARGETS: DAC0=0.5 DAC1=2.5 DAC2=0.5 DAC3=2.5 DAC5=2.3 DAC9=0.9 DAC10=0.9 DAC11=0.6 DAC12=1.6 DAC13=1.0 DAC14=0.0-standby DAC15=1.8 V"
 puts "OFF: DAC4 DAC6 DAC7 DAC8; mask=0x01D0; internal reference enabled"
 puts "U1 SDO is unconnected: completion confirms FPGA transmission, not DAC register readback or measured voltage."
 assert_caravel_clock
@@ -213,14 +213,19 @@ while {1} {
 }
 if {([expr 0x$h1]>>224)!=0x53435232 || !(([expr 0x$h0]>>36)&1) || !(([expr 0x$h0]>>32)&1)} { error "Full controller startup failed: $h0/$h1" }
 puts "FULL_CONTROL_STARTUP_PASS $h0 $h1"
-puts "Targets: VDDA1=3.0 V VCCD2=1.8 V; ADC 10 MSPS; CPU held until operation"
-# The released FPGA startup table uses 0.5 V. Lower both read paths to 0.4 V
-# before declaring customer initialization complete. No cell pulse is issued.
-proc startup_read_dac {ch} {
+puts "Targets: VDDA1=0 V standby/3.0 V active VCCD2=1.8 V; ADC 10 MSPS; CPU held until operation"
+# Correct the retained VCC_READ path to 0.4 V, then enter partial standby.
+# Only DAC2/3/4/5/14 are zeroed; WL_READ and all bias/reference channels keep
+# their initialized values. No cell pulse is issued.
+proc startup_dac_write {ch code purpose} {
  global toggle cp sv rp0 rp1
- if {$ch ni {0 2}} {error "Only read-rail correction is permitted here"}
+ if {$purpose eq "read"} {
+  if {$ch!=0 || $code!=5243} {error "Invalid startup read correction"}
+ } elseif {$purpose eq "standby"} {
+  if {$ch ni {2 3 4 5 14} || $code!=0} {error "Invalid startup standby write"}
+ } else {error "Invalid startup DAC purpose"}
  set toggle [expr {!$toggle}]
- set payload [expr {((0x10+$ch)<<16)|5243}]
+ set payload [expr {((0x10+$ch)<<16)|$code}]
  set value [expr {($toggle<<63)|(1<<62)|(2<<58)|$payload}]
  set_property OUTPUT_VALUE [format %016llX $value] $cp
  commit_hw_vio $cp
@@ -235,11 +240,11 @@ proc startup_read_dac {ch} {
   if {[clock milliseconds]>$deadline} {error "Read-rail DAC write timeout"}
   after 10
  }
- puts "STARTUP_READ_DAC channel=$ch code=5243 nominal_V=0.4"
+ puts "STARTUP_DAC channel=$ch code=$code purpose=$purpose"
 }
-startup_read_dac 0
-startup_read_dac 2
-puts "CUSTOMER_INITIALIZE_COMPLETE read_V=0.4 reset_standby_V=2.3 CPU_held=1"
+startup_dac_write 0 5243 read
+foreach ch {2 3 4 5 14} {startup_dac_write $ch 0 standby}
+puts "CUSTOMER_INITIALIZE_COMPLETE read_V=0.4 standby_zero_DACs=2,3,4,5,14 biases_preserved=1 CPU_held=1"
 flush stdout
 close_i2c_bridge
 exit

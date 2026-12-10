@@ -19,7 +19,8 @@
  // Scan op 1 may also request a fabric MAC update with [56]=1 and signed
  // input[55:48]. The selected cell's ADC3 active-minus-baseline measurement is
  // multiplied by that input and accumulated for its packet column.
-// Runtime DAC writes cannot change VDDA1/VCCD2, range or reference.
+// Runtime DAC writes can set VDDA1 only to 0 V or 3.0 V. VCCD2, range and
+// reference registers remain protected.
 module cell_control_core #(
  parameter RESET_SYS=2400000, POST_CYCLES=128,
  parameter READY_FALLBACK_CYCLES=2000,
@@ -160,10 +161,12 @@ reg [1:0] mac_stage=0;
   begin
    dac_allowed=(((f[23:16]>=8'h10 && f[23:16]<=8'h16) ||
                  (f[23:16]>=8'h19 && f[23:16]<=8'h1D)) && f[15:0]<=16'h999A)
-                 // Phase-P operation masks.  Supply channels DAC14/15 stay on.
+                 // Phase-P operation masks. Supply channels remain enabled;
+                 // DAC14's value is separately restricted to 0 V or 3.0 V.
                  // Scan: 4/6/7/8 off. SET: 0/1/4/5/6/7/8 off.
                  // RESET: 0/1/2/3/6/7/8 off. Legacy WB mask is retained.
-                 || f==24'h0901D0 || f==24'h0901F3 ||
+                 || f==24'h1E0000 || f==24'h1E9999 ||
+                    f==24'h0901D0 || f==24'h0901F3 ||
                     f==24'h0901CF || f==24'h0901CC;
   end
  endfunction

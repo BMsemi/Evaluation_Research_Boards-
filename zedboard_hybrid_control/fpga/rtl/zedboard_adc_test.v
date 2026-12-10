@@ -133,8 +133,9 @@ module zedboard_adc_test (
     );
 
     // Evaluation-project scan profile adapted to the v1.2F PCB.
-    // DAC2 is VCC_SET. NT12 removed; NT22 routes DAC14=3.0 V to VDDA1.
-    // DAC15 remains 1.8 V. All user analog rails follow supply startup.
+    // DAC2 is VCC_SET. NT12 removed; NT22 routes DAC14 to VDDA1. VDDA1
+    // starts at 0 V and is raised to 3.0 V only by an active operation.
+    // DAC15 remains 1.8 V.
     // dac_enable is an independent VIO interlock and initializes to zero.
     wire dac_sclk;
     wire dac_sdata;
@@ -505,7 +506,7 @@ module dac81416_pcb_scan_control #(
                 5'd6: frame_for_index = 24'h040000;       // internal 2.5 V ref on
                 5'd7: frame_for_index = 24'h1F5C29;       // DAC15 VCCD2 = 1.8 V
                 5'd8: frame_for_index = 24'h1575C3;       // DAC5 VDDA2/reset = 2.3 V
-                5'd9: frame_for_index = 24'h1E999A;       // DAC14 VDDA1 = 3.0 V via NT22
+                5'd9: frame_for_index = 24'h1E0000;       // DAC14 VDDA1 = 0 V standby via NT22
                 5'd10: frame_for_index = 24'h093FDF;       // supply channels 15,14,5 first
                 // Wait 10 ms before applying user analog-pad voltages.
                 5'd11: frame_for_index = {8'h10, CODE_0V5}; // DAC0 VCC_READ

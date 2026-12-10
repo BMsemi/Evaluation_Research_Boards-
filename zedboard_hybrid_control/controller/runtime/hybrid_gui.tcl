@@ -16,6 +16,8 @@
 #   PWM RESET:  DAC5 VCC_RESET=2.5 V, DAC4 WL_RESET=2.5 V; others=0 V
 #   SCAN RESET: DAC2 SL/VCC_SET=3.0 V, DAC3 WL_SET=2.5 V, OP_SET=0; others=0 V
 # Established PWM codes are SET=0x10 and RESET=0xF0.
+# After every job, standby writes 0 V only to DAC2 VCC_SET, DAC3 WL_SET,
+# DAC4 WL_RESET, DAC5 VCC_RESET, and DAC14 VDDA1. Other DACs are untouched.
 
 if {$argc != 10} { error "Expected: mode row col setV setWL resetV resetWL hold cycles jobID" }
 lassign $argv requested_action row col setv setwl resetv resetwl hold cycles jobid
@@ -77,11 +79,11 @@ rename scan_profile base_scan_profile
 proc scan_profile {{cpu_already_held 0}} {
     if {$cpu_already_held ni {0 1}} { error "Invalid CPU-held flag" }
     if {!$cpu_already_held} { hold_cpu }
-    foreach {ch value} {0 0 1 0 2 0.4 3 2.5 4 0 5 0 6 0 9 0.9 10 0.9 11 0.6 12 1.6 13 1.0} {
+    foreach {ch value} {0 0 1 0 2 0.4 3 2.5 4 0 5 0 6 0 9 0.9 10 0.9 11 0.6 12 1.6 13 1.0 14 3.0} {
         dac $ch $value
     }
     power_mask_value 0x01D0
-    puts "DAC_PROFILE hybrid_read d0=0 d1=0 d2=0.4 d3=2.5 d4=0 d5=0 d6=0 mask=0x01D0"; flush stdout
+    puts "DAC_PROFILE hybrid_read d0=0 d1=0 d2=0.4 d3=2.5 d4=0 d5=0 d6=0 d14_vdda1=3.0 mask=0x01D0"; flush stdout
 }
 
 # Read-only diagnostic profile for the SET/R10 sense path.  No scan or WB
@@ -90,11 +92,11 @@ proc scan_profile {{cpu_already_held 0}} {
 proc sense_profile {{cpu_already_held 0}} {
     if {$cpu_already_held ni {0 1}} { error "Invalid CPU-held flag" }
     if {!$cpu_already_held} { hold_cpu }
-    foreach {ch value} {0 0 1 0 2 0.4 3 2.5 4 0 5 0 6 0 9 0.9 10 0.9 11 0.6 12 1.6 13 1.0} {
+    foreach {ch value} {0 0 1 0 2 0.4 3 2.5 4 0 5 0 6 0 9 0.9 10 0.9 11 0.6 12 1.6 13 1.0 14 3.0} {
         dac $ch $value
     }
     power_mask_value 0x01D0
-    puts "DAC_PROFILE sense_read d0=0 d1=0 d2=0.4 d3=2.5 d4=0 d5=0 d6=0 mask=0x01D0"; flush stdout
+    puts "DAC_PROFILE sense_read d0=0 d1=0 d2=0.4 d3=2.5 d4=0 d5=0 d6=0 d14_vdda1=3.0 mask=0x01D0"; flush stdout
 }
 
 proc hybrid_median5 {values} { return [lindex [lsort -real $values] 2] }
@@ -171,14 +173,14 @@ proc hybrid_scan_pulse {r c operation cycle_index pulse_index wl} {
     hold_cpu
     if {$operation eq "set"} {
         if {$wl ni {0.44 1.09 1.75}} { error "Invalid scan SET WL step" }
-        foreach {ch value} [list 0 0 1 0 2 2.0 3 $wl 4 0 5 0 6 0] { dac $ch $value }
+        foreach {ch value} [list 0 0 1 0 2 2.0 3 $wl 4 0 5 0 6 0 14 3.0] { dac $ch $value }
         power_mask_value 0x01F3
         set opbit 1
         set pulse_label set_pulse
         set vcc 2.0
     } elseif {$operation eq "reset"} {
         if {$pulse_index != 1 || $wl != 2.5} { error "Invalid scan RESET step" }
-        foreach {ch value} {0 0 1 0 2 3.0 3 2.5 4 0 5 0 6 0} { dac $ch $value }
+        foreach {ch value} {0 0 1 0 2 3.0 3 2.5 4 0 5 0 6 0 14 3.0} { dac $ch $value }
         power_mask_value 0x01F3
         set opbit 0
         set pulse_label reset_pulse
@@ -327,7 +329,7 @@ set outcome [catch {
 set cleanup 0
 if {$requested_action ne "check"} {
     set restoring 1
-    set cleanup [catch { hold_cpu; clock_profile 2; scan_profile 1 } cleanup_message]
+    set cleanup [catch { hold_cpu; clock_profile 2; standby_profile 1 } cleanup_message]
     if {$cleanup} { puts "RESTORE_FAILED $cleanup_message"; flush stdout }
 }
 catch {close_i2c_bridge}

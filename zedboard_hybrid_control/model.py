@@ -75,15 +75,20 @@ def plan(p):
                 "array_access": "serial selected-cell scan; not simultaneous analog crossbar read",
                 "note": "Plan only; no hardware access or synthetic measurements."}
     n=1024 if m=="array" else 32 if m=="column" else 1
-    max_pulses=(4 if m=="set" else 2 if m=="reset" else 6*p["cycles"] if m=="cycle" else 0)
+    max_pulses=(4 if m=="set" else 2 if m=="reset" else 40*p["cycles"] if m=="cycle" else 0)
     return {"cells":n, "program_operations_max":max_pulses,
             "test_cell":f'r{p["row"]}/c{p["col"]}',
             "clock_mhz":10 if m.startswith("wb_") else 2,
             "vdda1_v":3.0,"vccd2_v":1.8,"fmc_vadj_v":1.8,
             "pulse_ms":p["hold"]/2000,
             "read_profile":"scan only on shared SET rails: VCC_SET 0.4 V, WL_SET 2.5 V; all other operation rails 0 V",
-            "program_order":"initial 2-MHz sense read; skip SET if already confirmed; otherwise WB PWM SET at WL 0.44/1.09/1.75 V with verification and early stop; repeat the same scan SET grid only if all PWM levels fail",
-            "decision_policy":"five-read median/vote; SET confirmed at >=200 µS; RESET baseline -20 µS; exhausted RESET accepts baseline -10 µS",
+            "program_order":("cycle only: RESET then SET; each direction exhausts ten PWM and ten scan pulses; SET reads the complete row immediately before and after its pulses and retries after neighbor recovery" if m=="cycle" else "initial 2-MHz sense read; skip SET if already confirmed; otherwise WB PWM SET at WL 0.44/1.09/1.75 V with verification and early stop; repeat the same scan SET grid only if all PWM levels fail"),
+            "decision_policy":("cycle only: selected RESET/SET pass at initial -/+10 µS; a non-selected row cell at pre-SET median +3 µS is RESET to its immutable pre-SET reference before selected-cell SET is retried" if m=="cycle" else "five-read median/vote; SET confirmed at >=200 µS; RESET baseline -20 µS; exhausted RESET accepts baseline -10 µS"),
+            "cycle_danger_zone":({"enabled":True,"set_only":True,
+                "selected_set_delta_uS":10.0,"selected_reset_delta_uS":10.0,
+                "neighbor_set_delta_uS":3.0,"selected_cell_excluded":True,
+                "max_row_corrections":4,"max_recovery_attempts_per_cell":10,
+                "max_selected_set_rounds":4} if m=="cycle" else {"enabled":False}),
             "note":"Plan only; no hardware access or synthetic measurements."}
 
 def decode_scan(h0,h1,row,col,label,hold):

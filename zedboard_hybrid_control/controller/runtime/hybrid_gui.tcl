@@ -150,7 +150,7 @@ proc hybrid_wb_pwm {r c operation cycle_index {pulse_index 1} {set_wl {}}} {
         set vcc 2.0
         set wl $set_wl
     } elseif {$operation eq "reset"} {
-        if {$pulse_index != 1 || $set_wl ne {}} { error "Invalid PWM RESET step" }
+        if {$pulse_index < 1 || $pulse_index > 10 || $set_wl ne {}} { error "Invalid PWM RESET step" }
         set vcc 2.5
         set wl 2.5
     } else {
@@ -179,7 +179,7 @@ proc hybrid_scan_pulse {r c operation cycle_index pulse_index wl} {
         set pulse_label set_pulse
         set vcc 2.0
     } elseif {$operation eq "reset"} {
-        if {$pulse_index != 1 || $wl != 2.5} { error "Invalid scan RESET step" }
+        if {$pulse_index < 1 || $pulse_index > 10 || $wl != 2.5} { error "Invalid scan RESET step" }
         foreach {ch value} {0 0 1 0 2 3.0 3 2.5 4 0 5 0 6 0 14 3.0} { dac $ch $value }
         power_mask_value 0x01F3
         set opbit 0
@@ -270,6 +270,10 @@ proc hybrid_reset {r c cycle_index baseline_values anchor_uS} {
     return [dict create passed $passed already_reset 0 protected 0 pwm_passed $pwm_passed pwm_pulses 1 scan_pulses $scan_pulses median $median target $target accept $accept values $values]
 }
 
+# Cycle-specific pulse/window and row-disturbance protection is isolated in a
+# separate include so standalone READ/SET/RESET behavior above is unchanged.
+source [file join $runtime_dir cycle_danger.tcl]
+
 set outcome [catch {
     lassign [status_read] h0 h1
     if {([expr 0x$h1] >> 224) != 0x53435232} { error "Full-control FPGA signature mismatch" }
@@ -314,11 +318,11 @@ set outcome [catch {
             cycle {
                 for {set cycle_index 1} {$cycle_index <= $cycles} {incr cycle_index} {
                     set baseline [hybrid_sense_read5 $row $col "cy${cycle_index}_initial_state_sense"]
-                    # A cycle always starts in the RESET direction and ends in
-                    # the SET direction.  The SET baseline is the five-read
-                    # state returned by RESET, not a newly rebased threshold.
-                    set reset_result [hybrid_reset $row $col $cycle_index $baseline [hybrid_median5 $baseline]]
-                    set set_result [hybrid_set $row $col $cycle_index [dict get $reset_result values]]
+                    # Cycle-only policy: exhaust ten PWM plus ten scan pulses
+                    # per direction, then protect all non-selected row cells
+                    # against upward SET disturbance before accepting SET.
+                    set reset_result [cycle_danger_reset_once $row $col $cycle_index $baseline]
+                    set set_result [cycle_danger_guarded_set $row $col $cycle_index [dict get $reset_result values]]
                     puts "EVENT cycle $cycle_index/$cycles complete reset_passed=[dict get $reset_result passed] set_passed=[dict get $set_result passed] reset_median=[format %.6f [dict get $reset_result median]]uS set_median=[format %.6f [dict get $set_result median]]uS"; flush stdout
                 }
             }

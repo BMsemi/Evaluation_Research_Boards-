@@ -71,8 +71,8 @@ class HybridGuiPackageTests(unittest.TestCase):
     def test_cycle_order_is_reset_then_set(self):
         text = CONTROLLER.read_text()
         cycle = text[text.index("            cycle {"):]
-        reset_call = cycle.index("set reset_result [hybrid_reset")
-        set_call = cycle.index("set set_result [hybrid_set")
+        reset_call = cycle.index("set reset_result [cycle_danger_reset_once")
+        set_call = cycle.index("set set_result [cycle_danger_guarded_set")
         self.assertLess(reset_call, set_call)
         self.assertIn("reset_median=", cycle)
         self.assertIn("set_median=", cycle)

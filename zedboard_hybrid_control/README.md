@@ -53,6 +53,9 @@ Programming settings:
 - Scan pulse length: 2400 clocks
 - SET confirmation: 200 µS or higher
 - Five readings are used for state verification
+- Cycle-only selected-cell windows: RESET −10 µS, SET +10 µS
+- Cycle-only pulse count: 10 PWM followed by 10 scan pulses per direction
+- Cycle-only neighbor danger threshold during SET: +3 µS
 
 The controller does not permit voltages above the values shown in the table.
 
@@ -101,9 +104,25 @@ at 0.4/2.5 V. The same profile is used after SET and RESET.
 
 ### Cycle
 
-Every cycle performs the complete RESET procedure first, followed by the
-complete SET procedure. A cycle is successful only when both directions are
-confirmed. Multi-cycle runs therefore end in SET.
+The cycle operation adds row-disturbance protection without changing the
+standalone SET, RESET, or read procedures:
+
+1. Read the selected cell and exhaust 10 PWM RESET plus 10 scan RESET pulses.
+   RESET passes when the final five-read median is at least 10 µS below the
+   initial median.
+2. Read all 32 cells in the selected row five times immediately before SET.
+   These medians remain fixed for the complete guarded SET operation.
+3. Exhaust 10 PWM SET plus 10 scan SET pulses on the selected cell. SET passes
+   when the final median is at least 10 µS above its post-RESET reference.
+4. Read the complete row again. The selected cell is excluded from neighbor
+   checks. A non-selected cell at least 3 µS above its own pre-SET median is in
+   the danger zone.
+5. RESET each danger-zone cell until it returns to or below its immutable
+   pre-SET median, then repeat SET on the selected cell and check the row again.
+
+Recovery is bounded to 10 RESET attempts per disturbed cell, four row
+correction scans, and four selected-cell SET rounds. Exhausting a bound fails
+the job and the existing cleanup restores standby. Multi-cycle runs end in SET.
 
 ## Verify the package
 

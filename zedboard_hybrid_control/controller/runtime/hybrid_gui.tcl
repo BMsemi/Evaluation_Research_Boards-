@@ -80,6 +80,9 @@ set controller_source [string map [list $policy_line {# Fixed GUI policy validat
 set marker {source [file join $here cycling.tcl]}
 set marker_index [string first $marker $controller_source]
 if {$marker_index < 0} { error "Controller cycling-main marker not found" }
+# The imported runtime reparses argv. Give it the normalized internal action
+# while retaining requested_mode for the job record and completion message.
+lset argv 0 $requested_action
 set action $requested_action
 uplevel #0 [string range $controller_source 0 [expr {$marker_index - 1}]]
 

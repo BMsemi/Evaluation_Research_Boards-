@@ -83,6 +83,11 @@ class HybridGuiPackageTests(unittest.TestCase):
         self.assertIn("reset_median=", cycle)
         self.assertIn("set_median=", cycle)
 
+    def test_cycle_state_is_normalized_before_imported_runtime_reparses_argv(self):
+        text = CONTROLLER.read_text()
+        self.assertLess(text.index("lset argv 0 $requested_action"),
+                        text.index("uplevel #0"))
+
     def test_model_accepts_documented_defaults(self):
         sys.path.insert(0, str(PACKAGE))
         try:

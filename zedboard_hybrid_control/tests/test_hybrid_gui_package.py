@@ -45,7 +45,7 @@ class HybridGuiPackageTests(unittest.TestCase):
         self.assertGreaterEqual(text.count("foreach wl {0.44 1.09 1.75}"), 2)
         self.assertIn("pwm_pulses", text)
         self.assertIn(
-            "DAC_PROFILE hybrid_read d0=0 d1=0 d2=0.4 d3=2.5 "
+            "DAC_PROFILE hybrid_read d0=0 d1=0 d2=$read_voltage_v d3=2.5 "
             "d4=0 d5=0 d6=0 d14_vdda1=3.0",
             text,
         )
@@ -53,7 +53,7 @@ class HybridGuiPackageTests(unittest.TestCase):
             "DAC_PROFILE hybrid_read d0=0.4 d1=2.5", text
         )
         self.assertIn(
-            "foreach {ch value} {0 0 1 0 2 3.0 3 2.5 4 0 5 0 6 0 14 3.0} { dac $ch $value }\n"
+            "foreach {ch value} [list 0 0 1 0 2 $scan_reset_v 3 $wl 4 0 5 0 6 0 14 3.0] { dac $ch $value }\n"
             "        power_mask_value 0x01F3",
             text,
         )
@@ -67,6 +67,12 @@ class HybridGuiPackageTests(unittest.TestCase):
         self.assertIn("EVENT RESET already protected", text)
         self.assertNotIn("!$below_floor", text)
         self.assertIn("initial_safety_pass=1", text)
+
+    def test_gui_replaces_cycle_with_two_states(self):
+        html = (PACKAGE / "gui" / "index.html").read_text()
+        self.assertNotIn('option value="cycle"', html)
+        self.assertIn('option value="cycle_state1">Cycle state1', html)
+        self.assertIn('option value="cycle_state2">Cycle state2', html)
 
     def test_cycle_order_is_reset_then_set(self):
         text = CONTROLLER.read_text()
@@ -87,6 +93,19 @@ class HybridGuiPackageTests(unittest.TestCase):
         self.assertEqual("read", result["mode"])
         self.assertEqual((2.0, 1.75), (result["set_v"], result["set_wl"]))
         self.assertEqual((2.5, 2.5), (result["reset_v"], result["reset_wl"]))
+
+    def test_model_locks_each_cycle_voltage_profile(self):
+        sys.path.insert(0, str(PACKAGE))
+        try:
+            from model import validate
+            state1 = validate({"mode": "cycle_state1"})
+            state2 = validate({"mode": "cycle_state2"})
+        finally:
+            sys.path.pop(0)
+        self.assertEqual((2.0, 1.75, 2.5, 2.5),
+                         tuple(state1[key] for key in ("set_v", "set_wl", "reset_v", "reset_wl")))
+        self.assertEqual((2.2, 1.75, 3.3, 3.0),
+                         tuple(state2[key] for key in ("set_v", "set_wl", "reset_v", "reset_wl")))
 
     def test_gui_launcher_uses_customer_configuration(self):
         text = (PACKAGE / "gui" / "start_gui.ps1").read_text()

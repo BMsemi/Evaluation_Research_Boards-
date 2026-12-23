@@ -10,7 +10,8 @@ Supported GUI operations:
 - Read full array
 - SET
 - RESET
-- Cycle
+- Cycle state1
+- Cycle state2
 
 ## Package contents
 
@@ -46,6 +47,9 @@ Power must be off while inserting or removing the FMC board or chip.
 | WB PWM RESET | 0 V | 0 V | 0 V | 0 V | 2.5 V | 2.5 V | 10 MHz |
 | Scan RESET (`OP_SET=0`) | 0 V | 0 V | 3.0 V on DAC2/SL | 2.5 V | 0 V | 0 V | 2 MHz |
 
+Cycle state2 uses read 0.3/2.5 V, SET VCC 2.2 V with the same SET WL
+sequence, and PWM/scan RESET VCC 3.3 V with WL 2.5, 2.7, then 3.0 V.
+
 Programming settings:
 
 - PWM SET code: `0x10`
@@ -53,11 +57,12 @@ Programming settings:
 - Scan pulse length: 2400 clocks
 - SET confirmation: 200 µS or higher
 - Five readings are used for state verification
-- Cycle-only selected-cell windows: RESET −10 µS, SET +10 µS
 - Cycle-only pulse count: 10 PWM followed by 10 scan pulses per direction
-- Cycle-only neighbor danger threshold during SET: +3 µS
+- Cycle state1: selected-cell RESET/SET window 5 µS; neighbor danger +2 µS
+- Cycle state2: selected-cell RESET/SET window 10 µS; neighbor danger +4 µS
 
-The controller does not permit voltages above the values shown in the table.
+The controller rejects any voltage combination outside the selected operation
+or cycle-state profile.
 
 ### Standby
 
@@ -102,21 +107,20 @@ at 0.4/2.5 V. The same profile is used after SET and RESET.
    3.0 V, DAC3/WL at 2.5 V, and `OP_SET=0`.
 6. Read the cell again and report the result against the original target.
 
-### Cycle
+### Cycle state1 and Cycle state2
 
 The cycle operation adds row-disturbance protection without changing the
 standalone SET, RESET, or read procedures:
 
 1. Read the selected cell and exhaust 10 PWM RESET plus 10 scan RESET pulses.
-   RESET passes when the final five-read median is at least 10 µS below the
-   initial median.
+   RESET passes at −5 µS for state1 or −10 µS for state2.
 2. Read all 32 cells in the selected row five times immediately before SET.
    These medians remain fixed for the complete guarded SET operation.
 3. Exhaust 10 PWM SET plus 10 scan SET pulses on the selected cell. SET passes
-   when the final median is at least 10 µS above its post-RESET reference.
+   at +5 µS for state1 or +10 µS for state2.
 4. Read the complete row again. The selected cell is excluded from neighbor
-   checks. A non-selected cell at least 3 µS above its own pre-SET median is in
-   the danger zone.
+   checks. A non-selected cell is in the danger zone at +2 µS for state1 or
+   +4 µS for state2 relative to its own pre-SET median.
 5. RESET each danger-zone cell until it returns to or below its immutable
    pre-SET median, then repeat SET on the selected cell and check the row again.
 

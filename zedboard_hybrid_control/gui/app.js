@@ -4,7 +4,7 @@
 const $ = id => document.getElementById(id);
 const state = {selectedRun: "", manualRun: false, currentMin_uA: 0, currentMax_uA: 200};
 const els = {chart: $("chart")};
-const CURRENT_DISPLAY_SCALE = 1 / 0.4;
+const DEFAULT_READ_VOLTAGE_V = 0.4;
 const LOG_DISPLAY_FLOOR_US = 0.2;
 let latest = null, previousMode = "read", refreshInFlight = false;
 const cells = [];
@@ -12,7 +12,9 @@ const cells = [];
 // intentionally truncates its event window, so rebuilding solely from
 // s.history would make older cells turn gray during a long 1-Kbit job.
 const heatmapCache = new Map();
-function scaleCurrent(v) { return Number.isFinite(v) ? v * CURRENT_DISPLAY_SCALE : v; }
+function scaleCurrent(v,readVoltageV=DEFAULT_READ_VOLTAGE_V) {
+  return Number.isFinite(v)&&Number.isFinite(readVoltageV)&&readVoltageV>0?v/readVoltageV:v;
+}
 function formatVoltage(v) { return Number.isFinite(v) ? v.toFixed(2) : "--"; }
 function formatCell(c) { return c ? `r${String(c.row).padStart(2,"0")} c${String(c.col).padStart(2,"0")}` : "--"; }
 function cellKey(c) { return c ? `${c.row}_${c.col}` : ""; }
@@ -45,10 +47,10 @@ function hybridPulseStage(rows, index, transport, operation) {
   const prefix=transport==="wb"?"pwm":"scan";
   const pattern=operation==="set"
     ? new RegExp(`^cy(\\d+)_after_${prefix}_set_(\\d+)_sense_1$`)
-    : new RegExp(`^cy(\\d+)_after_${prefix}_reset(?:_1)?_sense_1$`);
+    : new RegExp(`^cy(\\d+)_after_${prefix}_reset(?:_(\\d+))?_sense_1$`);
   for(let i=index+1;i<rows.length;i+=1){
     const match=String(rows[i]?.operation||"").match(pattern);
-    if(match)return {cycle:Number(match[1]),step:operation==="set"?Number(match[2]):1};
+    if(match)return {cycle:Number(match[1]),step:Number(match[2]||1)};
     if(rows[i]?.kind==="wb" || /^(set|reset)_pulse$/.test(String(rows[i]?.operation||"")))break;
   }
   return {cycle:null,step:null};
@@ -56,9 +58,14 @@ function hybridPulseStage(rows, index, transport, operation) {
 // Mirror the controller's hard limits for display only.  The controller is the
 // authority that applies and validates these rails on the physical board.
 function hybridPulseRails(operation, transport, stage, parameters={}) {
-  if(operation==="reset")return {vcc:transport==="scan"?3.0:2.5,wl:2.5};
+  const state2=parameters.mode==="cycle_state2";
+  if(operation==="reset"){
+    if(!state2)return {vcc:transport==="scan"?3.0:2.5,wl:2.5};
+    const resetWl=[2.5,2.7,3.0];
+    return {vcc:3.3,wl:resetWl[(stage?.step||0)-1]??3.0};
+  }
   const setWl=[0.44,1.09,1.75];
-  return {vcc:2.0,wl:setWl[(stage?.step||0)-1]??parameters.set_wl??1.75};
+  return {vcc:parameters.set_v??2.0,wl:setWl[(stage?.step||0)-1]??parameters.set_wl??1.75};
 }
 function adaptScan(row, job, ramp=null, pulseStage=null) {
   const pulse = /^(set|reset)_pulse$/.test(row.operation);
@@ -69,13 +76,15 @@ function adaptScan(row, job, ramp=null, pulseStage=null) {
   const ok = !row.clipped && !ch?.clipped && Number.isFinite(ch?.delta_current_ua);
   const p = job?.parameters || {};
   const rails=pulse?hybridPulseRails(operation,"scan",pulseStage,p):null;
+  const readVoltageV=Number.isFinite(row.read_voltage_v)?row.read_voltage_v:(p.mode==="cycle_state2"?0.3:0.4);
   return {
     cellAddress: {row: row.row, col: row.col}, operation, stage, job_id: row.job_id,
     ramp: Boolean(ramp || rampMetadata(row)), programOperation: ramp?.op,
     packet: row.packet, time: row.time, ok, transport:pulse?"scan":null,
     cycle:pulseStage?.cycle??null, pulseStep:pulseStage?.step??null,
     current_uA: !pulse && ok ? ch.delta_current_ua : null,
-    vcc_set_V: ramp?.v ?? (pulse ? rails.vcc : 0.4),
+    read_voltage_v:readVoltageV,
+    vcc_set_V: ramp?.v ?? (pulse ? rails.vcc : readVoltageV),
     vcc_wl_set_V: ramp?.wl ?? (pulse ? rails.wl : 2.5),
   };
 }
@@ -153,7 +162,7 @@ function renderHeatmap(rows, active) {
   const {min,max}=currentRange();
   for(const r of rows) if(isRead(r)&&r.ok) heatmapCache.set(cellKey(r.cellAddress),r);
   for(const el of cells) {
-    const r=heatmapCache.get(el.dataset.key),g=scaleCurrent(r?.current_uA);
+    const r=heatmapCache.get(el.dataset.key),g=scaleCurrent(r?.current_uA,r?.read_voltage_v);
     el.style.background=colorFor(g,min,max);
     el.classList.toggle("active",Boolean(latest?.busy&&active&&el.dataset.key===cellKey(active.cellAddress)));
     el.title=r?`${formatCell(r.cellAddress)}: ${g.toFixed(2)} µS estimated\n${r.current_uA.toFixed(3)} µA · SET / R10\n${new Date(r.time).toLocaleString()}`:`${el.dataset.key}: no reading`;
@@ -168,7 +177,8 @@ async function primeHeatmapCache() {
         const row=Number(cell.row),col=Number(cell.col),current=Number(cell.current_ua);
         if(!Number.isInteger(row)||!Number.isInteger(col)||!Number.isFinite(current))continue;
         heatmapCache.set(`${row}_${col}`,{cellAddress:{row,col},operation:"read",stage:cell.operation,
-          job_id:cell.job_id,time:cell.time,ok:true,current_uA:current});
+          job_id:cell.job_id,time:cell.time,ok:true,current_uA:current,
+          read_voltage_v:Number(cell.read_voltage_v)||0.4});
       }
     } else {
       // Compatibility with a server process that is finishing an active job
@@ -193,7 +203,7 @@ async function primeHeatmapCache() {
 function formatApiRow(r) {
   if(r.kind==="mac") return `MAC c${String(r.col).padStart(2,"0")}: ${r.nominal_current_dot_ua.toFixed(6)} µA·input · FPGA raw ${r.raw_accumulator} / ${r.scale}`;
   if(r.kind==="wb") return `WB ${r.operation.toUpperCase()} ${formatCell(r)}: ${r.selected} · coarse ${r.coarse}, fine ${r.fine} · ${r.matching_column?"TDC return; uncalibrated":"no valid TDC; unverified"}`;
-  const ch=r.channels[2],g=scaleCurrent(ch?.delta_current_ua);
+  const ch=r.channels[2],g=scaleCurrent(ch?.delta_current_ua,r.read_voltage_v);
   const value=!r.clipped&&Number.isFinite(g)?`${g.toFixed(2)} µS estimated (${ch.delta_current_ua.toFixed(3)} µA)`:"invalid / clipped ADC result";
   const stage=r.operation.split("__")[0],meta=rampMetadata(r);
   const railText=meta?` · step ${meta.step}, VCC ${meta.v.toFixed(2)} V / WL ${meta.wl.toFixed(2)} V`:"";
@@ -219,7 +229,7 @@ function render(s) {
   $("runLogLink").hidden=!s.api_revision||!job;
   if(job)$("runLogLink").href=`/api/run-log/${job.id}`;
   $("lastCell").textContent=formatCell(read?.cellAddress);
-  $("lastCurrent").textContent=read?scaleCurrent(read.current_uA).toFixed(2):"--";
+  $("lastCurrent").textContent=read?scaleCurrent(read.current_uA,read.read_voltage_v).toFixed(2):"--";
   $("activeCell").textContent=raw?.kind==="mac"?`MAC c${String(raw.col).padStart(2,"0")}`:formatCell(raw||job?.parameters);
   $("opCompact").textContent=raw?.operation.replaceAll("_"," ")||job?.parameters.mode.replaceAll("_"," ")||"--";
   $("packetCompact").textContent=raw?.packet||"--";
@@ -260,13 +270,23 @@ function render(s) {
   const resetPulses=points.filter(p=>p.op==="reset").length;
   const plotRange=conductancePlotRange();
   $("traceSummary").textContent=`${valid.length} measured point${valid.length===1?"":"s"} · SET ${setPulses} pulse${setPulses===1?"":"s"} · RESET ${resetPulses} pulse${resetPulses===1?"":"s"} · ${formatConductanceTick(plotRange.min)}–${formatConductanceTick(plotRange.max)} µS`;
+  const measuredReadVoltage=[...rows].reverse().find(r=>Number.isFinite(r.read_voltage_v))?.read_voltage_v??DEFAULT_READ_VOLTAGE_V;
   $("traceNote").textContent=rows.length
-    ? "Estimated G = SET-path ΔI / 0.4 V · every WB PWM and scan pulse is shown below: SET is negative, RESET is positive. Nonpositive readings are omitted from the log plot."
+    ? `Estimated G = SET-path ΔI / ${measuredReadVoltage.toFixed(1)} V · every WB PWM and scan pulse is shown below: SET is negative, RESET is positive. Nonpositive readings are omitted from the log plot.`
     : raw?.kind==="wb"?"This WB run has no ADC conductance trace. UART/TDC results appear in API return. Select a scan run to view its Read Trace.":"Run Read or select a saved scan run to view measured data.";
 }
 function modeChanged() {
   const mode=$("operationInput").value,wb=mode.startsWith("wb_"),mac=mode==="scan_mac";
-  const programming=["set","reset","cycle","array_set","array_reset"].includes(mode);
+  const programming=["set","reset","cycle_state1","cycle_state2","array_set","array_reset"].includes(mode);
+  if(mode==="cycle_state2"){
+    $("set_v").value=2.2;$("set_wl").value=1.75;$("reset_v").value=3.3;$("reset_wl").value=3.0;
+    $("rampNote").textContent="Cycle state2: SET/RESET threshold 10 µS, neighbor danger 4 µS. Today's fixed voltage profile is used.";
+  }else{
+    $("set_v").value=2.0;$("set_wl").value=1.75;$("reset_v").value=2.5;$("reset_wl").value=2.5;
+    $("rampNote").textContent=mode==="cycle_state1"
+      ? "Cycle state1: SET/RESET threshold 5 µS, neighbor danger 2 µS. The previously released voltage profile is used."
+      : "Programming voltages are fixed by the controller. Each operation is verified with scan reads and bounded fallback; unused operation rails are held at 0 V.";
+  }
   if(wb&&!previousMode.startsWith("wb_")){$("rowInput").value=0;$("colInput").value=31;}
   if(!wb&&previousMode.startsWith("wb_")){$("rowInput").value=0;$("colInput").value=0;}
   previousMode=mode;
@@ -410,12 +430,12 @@ function buildPulseSeries(history) {
       const compound={
         cell:row.cellAddress, job_id:row.job_id, op:row.programOperation,
         packet:row.packet, wl:row.vcc_wl_set_V, vcc:row.vcc_set_V,
-        current:scaleCurrent(row.current_uA), readStage:row.stage,
+        current:scaleCurrent(row.current_uA,row.read_voltage_v), readStage:row.stage,
         beforeCurrent:isBeforeReadForCompound(rows[index-1],row)
-          ? scaleCurrent(rows[index-1].current_uA)
+          ? scaleCurrent(rows[index-1].current_uA,rows[index-1].read_voltage_v)
           : (isPulseForCompound(rows[index-1],row)
               && isBeforeReadForCompound(rows[index-2],row)
-            ? scaleCurrent(rows[index-2].current_uA) : null),
+            ? scaleCurrent(rows[index-2].current_uA,rows[index-2].read_voltage_v) : null),
       };
       compound.voltage=signedVoltage(compound);
       pulses.push(compound); pending=null; continue;
@@ -431,7 +451,7 @@ function buildPulseSeries(history) {
         vcc: row.vcc_set_V,
         current: null,
         beforeCurrent: isBeforeReadForPulse(rows[index - 1], row)
-          ? scaleCurrent(rows[index - 1].current_uA) : null,
+          ? scaleCurrent(rows[index - 1].current_uA,rows[index - 1].read_voltage_v) : null,
       };
       pulses.push(pending);
       continue;
@@ -439,7 +459,7 @@ function buildPulseSeries(history) {
     if (pending && pending.job_id === row.job_id && pending.current === null
       && cellKey(pending.cell) === cellKey(row.cellAddress)
       && !/(?:^|_)read_before_(set|reset)$/.test(String(row.stage || ""))) {
-      pending.current = scaleCurrent(row.current_uA);
+      pending.current = scaleCurrent(row.current_uA,row.read_voltage_v);
       pending.readStage = row.stage;
     } else {
       pulses.push({
@@ -447,7 +467,7 @@ function buildPulseSeries(history) {
         op: "read",
         packet: row.packet,
         voltage: 0,
-        current: scaleCurrent(row.current_uA),
+        current: scaleCurrent(row.current_uA,row.read_voltage_v),
       });
     }
   }
@@ -688,7 +708,7 @@ $("commandForm").onsubmit=async e=>{
     const data=await post("/api/run",parameters());
     $("preview").hidden=!data.dry_run;
     if(data.dry_run){
-      if(["set","reset","cycle"].includes(data.parameters?.mode)){
+      if(["set","reset","cycle_state1","cycle_state2"].includes(data.parameters?.mode)){
         data.plan.program_operations_meaning="Ramp phases; each may contain multiple pulses";
         data.plan.scan_ramp={set_target_uA:35,reset_target_uA:5,confirmation_reads:10,
           hard_rail_limit_v:2.5,read_rails_v:[0.4,2.5],controls:"Fixed hybrid sequence: PWM first, then bounded scan fallback only if needed"};

@@ -34,6 +34,7 @@ def load_policy(interp):
         }
         """
     )
+    interp.eval("set reset_wl_sequence {2.5 2.5 2.5 2.5 2.5 2.5 2.5 2.5 2.5 2.5}")
     interp.call("source", str(POLICY))
 
 
@@ -44,9 +45,9 @@ class CycleDangerPolicyTests(unittest.TestCase):
 
     def test_policy_is_complete_and_cycle_only(self):
         self.assertEqual(1, self.tcl.call("info", "complete", POLICY.read_text()))
-        self.assertEqual("10.0", self.tcl.eval("set cycle_set_delta_target_uS"))
-        self.assertEqual("10.0", self.tcl.eval("set cycle_reset_delta_target_uS"))
-        self.assertEqual("3.0", self.tcl.eval("set cycle_danger_delta_uS"))
+        self.assertEqual("5.0", self.tcl.eval("set cycle_set_delta_target_uS"))
+        self.assertEqual("5.0", self.tcl.eval("set cycle_reset_delta_target_uS"))
+        self.assertEqual("2.0", self.tcl.eval("set cycle_danger_delta_uS"))
         controller = CONTROLLER.read_text()
         self.assertIn("cycle_danger_reset_once", controller)
         self.assertIn("cycle_danger_guarded_set", controller)
@@ -71,7 +72,7 @@ class CycleDangerPolicyTests(unittest.TestCase):
         self.assertEqual(["scan:0.44", "scan:1.09", "scan:1.75"], calls[10:13])
         self.assertEqual("10", self.tcl.eval(f"dict get {{{result}}} pwm_pulses"))
         self.assertEqual("10", self.tcl.eval(f"dict get {{{result}}} scan_pulses"))
-        self.assertEqual("160.0", self.tcl.eval(f"dict get {{{result}}} target"))
+        self.assertEqual("155.0", self.tcl.eval(f"dict get {{{result}}} target"))
         self.assertEqual("1", self.tcl.eval(f"dict get {{{result}}} passed"))
 
     def test_cycle_reset_exhausts_ten_pwm_and_ten_scan_pulses(self):
@@ -87,12 +88,12 @@ class CycleDangerPolicyTests(unittest.TestCase):
         self.assertEqual(20, len(self.tcl.eval("set calls").split()))
         self.assertEqual("10", self.tcl.eval(f"dict get {{{result}}} pwm_pulses"))
         self.assertEqual("10", self.tcl.eval(f"dict get {{{result}}} scan_pulses"))
-        self.assertEqual("240.0", self.tcl.eval(f"dict get {{{result}}} target"))
+        self.assertEqual("245.0", self.tcl.eval(f"dict get {{{result}}} target"))
         self.assertEqual("1", self.tcl.eval(f"dict get {{{result}}} passed"))
 
-    def test_three_us_neighbor_threshold_excludes_selected_cell(self):
+    def test_two_us_neighbor_threshold_excludes_selected_cell(self):
         self.tcl.eval(f"set baseline [{row_dict()}]")
-        self.tcl.eval(f"set values [{row_dict(overrides={4: 250.0, 7: 153.0, 8: 152.9})}]")
+        self.tcl.eval(f"set values [{row_dict(overrides={4: 250.0, 7: 152.0, 8: 151.9})}]")
         candidates = self.tcl.eval(
             "cycle_danger_candidates 0 $values $baseline 4 [dict create]"
         ).split()
@@ -121,15 +122,25 @@ class CycleDangerPolicyTests(unittest.TestCase):
     def test_model_exposes_cycle_policy_without_changing_standalone_plan(self):
         sys.path.insert(0, str(PACKAGE))
         try:
-            from model import DEFAULTS, plan
+            from model import DEFAULTS, plan, validate
             set_plan = plan(DEFAULTS | {"mode": "set"})
-            cycle_plan = plan(DEFAULTS | {"mode": "cycle", "cycles": 2})
+            state1_plan = plan(validate({"mode": "cycle_state1", "cycles": 2}))
+            state2_plan = plan(validate({"mode": "cycle_state2", "cycles": 2}))
         finally:
             sys.path.pop(0)
         self.assertEqual(4, set_plan["program_operations_max"])
         self.assertFalse(set_plan["cycle_danger_zone"]["enabled"])
-        self.assertEqual(80, cycle_plan["program_operations_max"])
-        self.assertEqual(3.0, cycle_plan["cycle_danger_zone"]["neighbor_set_delta_uS"])
+        self.assertEqual(80, state1_plan["program_operations_max"])
+        self.assertEqual(2.0, state1_plan["cycle_danger_zone"]["neighbor_set_delta_uS"])
+        self.assertEqual(5.0, state1_plan["cycle_danger_zone"]["selected_set_delta_uS"])
+        self.assertEqual(4.0, state2_plan["cycle_danger_zone"]["neighbor_set_delta_uS"])
+        self.assertEqual(10.0, state2_plan["cycle_danger_zone"]["selected_set_delta_uS"])
+
+    def test_profile_switch_updates_thresholds(self):
+        self.tcl.eval("cycle_danger_configure state2")
+        self.assertEqual("10.0", self.tcl.eval("set cycle_set_delta_target_uS"))
+        self.assertEqual("10.0", self.tcl.eval("set cycle_reset_delta_target_uS"))
+        self.assertEqual("4.0", self.tcl.eval("set cycle_danger_delta_uS"))
 
 
 if __name__ == "__main__":

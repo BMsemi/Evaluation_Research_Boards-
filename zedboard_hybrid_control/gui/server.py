@@ -15,7 +15,7 @@ from ssh_transport import CONNECT_TIMEOUT_SECONDS, MAX_CONNECT_ATTEMPTS, RemoteR
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
-from model import DEFAULTS, MODES, now, validate, plan, decode_scan, decode_wb, decode_trace
+from model import CYCLE_PROFILES, DEFAULTS, MODES, now, validate, plan, decode_scan, decode_wb, decode_trace
 HERE=Path(__file__).resolve().parent
 TARGET="zedboard"
 LOCAL_ZEDBOARD=True
@@ -27,7 +27,7 @@ LOCAL_VIVADO=os.environ.get("SENSEEVAL_VIVADO", "C:/Xilinx/Vivado/2022.2/bin/viv
 LOCK=threading.RLock()
 STATE={"busy":False,"job":None,"history":[],"jobs":[],"message":"Check connection to begin."}
 HEATMAP={}
-API_REVISION="zedboard-hybrid-pwm-scan-v5-cycle-danger"
+API_REVISION="zedboard-hybrid-pwm-scan-v6-cycle-state-profiles"
 
 def cache_heatmap(result):
     if result.get("kind")!="scan" or result.get("clipped") or result.get("operation","").endswith("_pulse"):
@@ -38,7 +38,8 @@ def cache_heatmap(result):
     HEATMAP[f'{result["row"]}_{result["col"]}']={
         "row":result["row"],"col":result["col"],"job_id":result.get("job_id"),
         "time":result.get("time"),"operation":result.get("operation"),
-        "current_ua":channels[2]["delta_current_ua"]}
+        "current_ua":channels[2]["delta_current_ua"],
+        "read_voltage_v":result.get("read_voltage_v",0.4)}
 
 def deployment_file():
     return DEPLOYMENT_FILE
@@ -63,6 +64,9 @@ def deployment():
     return data
 
 def save_result(job,result):
+    if result.get("kind")=="scan":
+        profile=CYCLE_PROFILES.get(job.get("parameters",{}).get("mode"))
+        result.setdefault("read_voltage_v",profile["read_v"] if profile else 0.4)
     result["job_id"]=job["id"]
     with LOCK:
         job["results"].append(result)

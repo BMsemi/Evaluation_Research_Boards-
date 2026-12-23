@@ -2,12 +2,28 @@
 import math
 from datetime import datetime, timezone
 
-MODES = ["read", "set", "reset", "cycle", "column", "array", "check"]
+MODES = ["read", "set", "reset", "cycle_state1", "cycle_state2", "column", "array", "check"]
 PATHS = ["READ / R9", "RESET / R11", "SET / R10", "ADC4", "ADC5"]
 DEFAULTS = dict(mode="read", row=0, col=0, set_v=2.0, set_wl=1.75,
                 reset_v=2.5, reset_wl=2.5, hold=2400, cycles=1, dry_run=True,
                 weight_matrix=[[1, 0], [0, 1]], input_vector=[1, 1],
                 program_matrix=False, program_start=0)
+CYCLE_PROFILES = {
+    "cycle_state1": {
+        "label": "Cycle state1", "set_v": 2.0, "set_wl": 1.75,
+        "reset_v": 2.5, "reset_wl": 2.5, "read_v": 0.4,
+        "selected_delta_uS": 5.0, "disturb_delta_uS": 2.0,
+        "pwm_reset_v": 2.5, "scan_reset_v": 3.0,
+        "reset_wl_sequence": [2.5],
+    },
+    "cycle_state2": {
+        "label": "Cycle state2", "set_v": 2.2, "set_wl": 1.75,
+        "reset_v": 3.3, "reset_wl": 3.0, "read_v": 0.3,
+        "selected_delta_uS": 10.0, "disturb_delta_uS": 4.0,
+        "pwm_reset_v": 3.3, "scan_reset_v": 3.3,
+        "reset_wl_sequence": [2.5, 2.7, 3.0],
+    },
+}
 
 def now():
     return datetime.now(timezone.utc).isoformat()
@@ -15,17 +31,25 @@ def now():
 def validate(data):
     if not isinstance(data, dict) or set(data)-set(DEFAULTS):
         raise ValueError("Unknown request fields")
-    p = DEFAULTS | data
+    mode = data.get("mode", DEFAULTS["mode"])
+    cycle_defaults = ({key: CYCLE_PROFILES[mode][key]
+                       for key in ("set_v", "set_wl", "reset_v", "reset_wl")}
+                      if mode in CYCLE_PROFILES else {})
+    p = DEFAULTS | cycle_defaults | data
     if p["mode"] not in MODES:
         raise ValueError("Unknown operation")
     for key, lo, hi in [("row",0,31),("col",0,31),("hold",20,12000),("cycles",1,10)]:
         if type(p[key]) is not int or not lo <= p[key] <= hi:
             raise ValueError(f"{key} must be an integer from {lo} to {hi}")
     for key in ("set_v", "set_wl", "reset_v", "reset_wl"):
-        if type(p[key]) not in (int,float) or not math.isfinite(p[key]) or not 0 <= p[key] <= 3:
-            raise ValueError(f"{key} must be 0–3.0 V")
-    if (p["set_v"], p["set_wl"], p["reset_v"], p["reset_wl"]) != (2.0, 1.75, 2.5, 2.5):
-        raise ValueError("Hybrid SET uses VCC 2.0 V and WL 0.44/1.09/1.75 V; WB RESET uses 2.5/2.5 V and scan RESET uses DAC2 SL 3.0 V / WL 2.5 V")
+        if type(p[key]) not in (int,float) or not math.isfinite(p[key]) or not 0 <= p[key] <= 3.3:
+            raise ValueError(f"{key} must be 0–3.3 V")
+    expected = ((CYCLE_PROFILES[p["mode"]]["set_v"], CYCLE_PROFILES[p["mode"]]["set_wl"],
+                 CYCLE_PROFILES[p["mode"]]["reset_v"], CYCLE_PROFILES[p["mode"]]["reset_wl"])
+                if p["mode"] in CYCLE_PROFILES else (2.0, 1.75, 2.5, 2.5))
+    if (p["set_v"], p["set_wl"], p["reset_v"], p["reset_wl"]) != expected:
+        label = CYCLE_PROFILES.get(p["mode"], {"label": "Hybrid operation"})["label"]
+        raise ValueError(f"{label} voltage profile is fixed")
     if p["hold"] != 2400:
         raise ValueError("Hybrid programming pulse length is fixed at 2400 clocks (1.2 ms)")
     if type(p["dry_run"]) is not bool:
@@ -55,6 +79,7 @@ def validate(data):
 
 def plan(p):
     m=p["mode"]
+    cycle_profile=CYCLE_PROFILES.get(m)
     if m in ("array_set", "array_reset"):
         reset=m=="array_reset"
         return {"cells":1024,"program_operations":1024,
@@ -75,20 +100,24 @@ def plan(p):
                 "array_access": "serial selected-cell scan; not simultaneous analog crossbar read",
                 "note": "Plan only; no hardware access or synthetic measurements."}
     n=1024 if m=="array" else 32 if m=="column" else 1
-    max_pulses=(4 if m=="set" else 2 if m=="reset" else 40*p["cycles"] if m=="cycle" else 0)
+    max_pulses=(4 if m=="set" else 2 if m=="reset" else 40*p["cycles"] if cycle_profile else 0)
+    selected_delta=cycle_profile["selected_delta_uS"] if cycle_profile else None
+    disturb_delta=cycle_profile["disturb_delta_uS"] if cycle_profile else None
+    read_voltage=cycle_profile["read_v"] if cycle_profile else 0.4
     return {"cells":n, "program_operations_max":max_pulses,
             "test_cell":f'r{p["row"]}/c{p["col"]}',
             "clock_mhz":10 if m.startswith("wb_") else 2,
             "vdda1_v":3.0,"vccd2_v":1.8,"fmc_vadj_v":1.8,
             "pulse_ms":p["hold"]/2000,
-            "read_profile":"scan only on shared SET rails: VCC_SET 0.4 V, WL_SET 2.5 V; all other operation rails 0 V",
-            "program_order":("cycle only: RESET then SET; each direction exhausts ten PWM and ten scan pulses; SET reads the complete row immediately before and after its pulses and retries after neighbor recovery" if m=="cycle" else "initial 2-MHz sense read; skip SET if already confirmed; otherwise WB PWM SET at WL 0.44/1.09/1.75 V with verification and early stop; repeat the same scan SET grid only if all PWM levels fail"),
-            "decision_policy":("cycle only: selected RESET/SET pass at initial -/+10 µS; a non-selected row cell at pre-SET median +3 µS is RESET to its immutable pre-SET reference before selected-cell SET is retried" if m=="cycle" else "five-read median/vote; SET confirmed at >=200 µS; RESET baseline -20 µS; exhausted RESET accepts baseline -10 µS"),
+            "cycle_profile":cycle_profile["label"] if cycle_profile else None,
+            "read_profile":f"scan only on shared SET rails: VCC_SET {read_voltage:g} V, WL_SET 2.5 V; all other operation rails 0 V",
+            "program_order":("cycle only: RESET then SET; each direction exhausts ten PWM and ten scan pulses; SET reads the complete row immediately before and after its pulses and retries after neighbor recovery" if cycle_profile else "initial 2-MHz sense read; skip SET if already confirmed; otherwise WB PWM SET at WL 0.44/1.09/1.75 V with verification and early stop; repeat the same scan SET grid only if all PWM levels fail"),
+            "decision_policy":(f"cycle only: selected RESET/SET pass at initial -/+{selected_delta:g} µS; a non-selected row cell at pre-SET median +{disturb_delta:g} µS is RESET to its immutable pre-SET reference before selected-cell SET is retried" if cycle_profile else "five-read median/vote; SET confirmed at >=200 µS; RESET baseline -20 µS; exhausted RESET accepts baseline -10 µS"),
             "cycle_danger_zone":({"enabled":True,"set_only":True,
-                "selected_set_delta_uS":10.0,"selected_reset_delta_uS":10.0,
-                "neighbor_set_delta_uS":3.0,"selected_cell_excluded":True,
+                "selected_set_delta_uS":selected_delta,"selected_reset_delta_uS":selected_delta,
+                "neighbor_set_delta_uS":disturb_delta,"selected_cell_excluded":True,
                 "max_row_corrections":4,"max_recovery_attempts_per_cell":10,
-                "max_selected_set_rounds":4} if m=="cycle" else {"enabled":False}),
+                "max_selected_set_rounds":4} if cycle_profile else {"enabled":False}),
             "note":"Plan only; no hardware access or synthetic measurements."}
 
 def decode_scan(h0,h1,row,col,label,hold):

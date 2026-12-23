@@ -4,14 +4,29 @@
 # procedures. It is sourced by hybrid_gui.tcl and is used only by the CYCLE
 # action so customer read/set/reset behavior remains unchanged.
 
-set cycle_set_delta_target_uS 10.0
-set cycle_reset_delta_target_uS 10.0
-set cycle_danger_delta_uS 3.0
+set cycle_set_delta_target_uS 5.0
+set cycle_reset_delta_target_uS 5.0
+set cycle_danger_delta_uS 2.0
 set cycle_pwm_pulses_per_operation 10
 set cycle_scan_pulses_per_operation 10
 set cycle_danger_max_row_corrections 4
 set cycle_danger_max_recovery_attempts_per_cell 10
 set cycle_danger_max_set_rounds 4
+
+proc cycle_danger_configure {profile} {
+    global cycle_set_delta_target_uS cycle_reset_delta_target_uS cycle_danger_delta_uS
+    if {$profile in {standalone state1}} {
+        set cycle_set_delta_target_uS 5.0
+        set cycle_reset_delta_target_uS 5.0
+        set cycle_danger_delta_uS 2.0
+    } elseif {$profile eq "state2"} {
+        set cycle_set_delta_target_uS 10.0
+        set cycle_reset_delta_target_uS 10.0
+        set cycle_danger_delta_uS 4.0
+    } else {
+        error "Unknown cycle profile"
+    }
+}
 
 proc cycle_danger_set_once {r c cycle_tag baseline_values} {
     global cycle_set_delta_target_uS cycle_pwm_pulses_per_operation cycle_scan_pulses_per_operation
@@ -48,7 +63,7 @@ proc cycle_danger_set_once {r c cycle_tag baseline_values} {
 }
 
 proc cycle_danger_reset_once {r c cycle_tag baseline_values} {
-    global cycle_reset_delta_target_uS cycle_pwm_pulses_per_operation cycle_scan_pulses_per_operation
+    global cycle_reset_delta_target_uS cycle_pwm_pulses_per_operation cycle_scan_pulses_per_operation reset_wl_sequence
     set source_median [hybrid_median5 $baseline_values]
     set target [expr {$source_median - $cycle_reset_delta_target_uS}]
     set values $baseline_values
@@ -67,7 +82,8 @@ proc cycle_danger_reset_once {r c cycle_tag baseline_values} {
     set scan_pulses 0
     for {set pulse 1} {$pulse <= $cycle_scan_pulses_per_operation} {incr pulse} {
         incr scan_pulses
-        hybrid_scan_pulse $r $c reset $cycle_tag $scan_pulses 2.5
+        set wl [lindex $reset_wl_sequence [expr {$scan_pulses-1}]]
+        hybrid_scan_pulse $r $c reset $cycle_tag $scan_pulses $wl
         set values [hybrid_sense_read5 $r $c "cy${cycle_tag}_after_scan_reset_${scan_pulses}_sense"]
     }
     if {$pwm_pulses != $cycle_pwm_pulses_per_operation ||

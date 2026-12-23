@@ -1,6 +1,7 @@
 # ZedBoard chip-2 FPGA runtime controller used by the local GUI and AI runner.
 #
-# Public GUI operations remain read/set/reset/cycle/column/array.  The hidden
+# Public GUI operations remain read/set/reset/column/array plus two explicit
+# cycle states.  The hidden
 # sense operation is read-only and is available for diagnostic AI runs.
 # Programming is
 # internally ordered as scan-read -> WB PWM -> scan-read -> bounded scan
@@ -9,26 +10,44 @@
 # requested cycle endpoint in SET while preserving a comparable five-read
 # verification record after each programming direction.
 #
-# Fixed rails (never exceeded):
+# Standalone operations and Cycle state1 use the existing fixed rails:
 #   SCAN READ:  DAC2 VCC_SET=0.4 V, DAC3 WL_SET=2.5 V; all other operation rails=0 V
 #   PWM SET:    DAC2 VCC_SET=2.0 V, DAC3 WL_SET=0.44/1.09/1.75 V; others=0 V
 #   SCAN SET:   DAC2 VCC_SET=2.0 V, DAC3 WL_SET=0.44/1.09/1.75 V; others=0 V
 #   PWM RESET:  DAC5 VCC_RESET=2.5 V, DAC4 WL_RESET=2.5 V; others=0 V
 #   SCAN RESET: DAC2 SL/VCC_SET=3.0 V, DAC3 WL_SET=2.5 V, OP_SET=0; others=0 V
+# Cycle state2 uses READ 0.3/2.5 V, SET VCC 2.2 V with the same SET WL
+# sequence, and PWM/scan RESET VCC 3.3 V with WL 2.5/2.7/3.0 V.
 # Established PWM codes are SET=0x10 and RESET=0xF0.
 # After every job, standby writes 0 V only to DAC2 VCC_SET, DAC3 WL_SET,
 # DAC4 WL_RESET, DAC5 VCC_RESET, and DAC14 VDDA1. Other DACs are untouched.
 
 if {$argc != 10} { error "Expected: mode row col setV setWL resetV resetWL hold cycles jobID" }
 lassign $argv requested_action row col setv setwl resetv resetwl hold cycles jobid
-if {$requested_action ni {check read sense column array set reset cycle}} {
-    error "ZedBoard controller supports check/read/sense/column/array/set/reset/cycle only"
+set requested_mode $requested_action
+if {$requested_action ni {check read sense column array set reset cycle_state1 cycle_state2}} {
+    error "ZedBoard controller supports check/read/sense/column/array/set/reset/cycle_state1/cycle_state2 only"
 }
 foreach v [list $row $col] {
     if {![string is integer -strict $v] || $v < 0 || $v > 31} { error "Cell outside 32x32" }
 }
-if {$setv != 2.0 || $setwl != 1.75 || $resetv != 2.5 || $resetwl != 2.5} {
-    error "Hybrid GUI rails require SET VCC 2.0 V / WL max 1.75 V and RESET 2.5/2.5 V"
+if {$requested_mode eq "cycle_state1"} {
+    if {$setv != 2.0 || $setwl != 1.75 || $resetv != 2.5 || $resetwl != 2.5} {
+        error "Cycle state1 requires SET 2.0/1.75 V and PWM RESET 2.5/2.5 V"
+    }
+    set cycle_profile state1
+    set requested_action cycle
+} elseif {$requested_mode eq "cycle_state2"} {
+    if {$setv != 2.2 || $setwl != 1.75 || $resetv != 3.3 || $resetwl != 3.0} {
+        error "Cycle state2 requires SET 2.2/1.75 V and RESET 3.3/3.0 V"
+    }
+    set cycle_profile state2
+    set requested_action cycle
+} else {
+    if {$setv != 2.0 || $setwl != 1.75 || $resetv != 2.5 || $resetwl != 2.5} {
+        error "Hybrid GUI rails require SET VCC 2.0 V / WL max 1.75 V and RESET 2.5/2.5 V"
+    }
+    set cycle_profile standalone
 }
 if {![string is integer -strict $hold] || $hold != 2400 ||
     ![string is integer -strict $cycles] || $cycles < 1 || $cycles > 10 ||
@@ -70,33 +89,47 @@ set stopfile [file join $gui_run_dir "$jobid.stop"]
 set restoring 0
 set safety_floor_uS 102.0
 set already_set_threshold_uS 200.0
-set read_voltage_v 0.4
+if {$cycle_profile eq "state2"} {
+    set read_voltage_v 0.3
+    set set_program_v 2.2
+    set pwm_reset_v 3.3
+    set scan_reset_v 3.3
+    set reset_wl_sequence {2.5 2.7 3.0 3.0 3.0 3.0 3.0 3.0 3.0 3.0}
+} else {
+    set read_voltage_v 0.4
+    set set_program_v 2.0
+    set pwm_reset_v 2.5
+    set scan_reset_v 3.0
+    set reset_wl_sequence {2.5 2.5 2.5 2.5 2.5 2.5 2.5 2.5 2.5 2.5}
+}
 
 # Scan-debug READ, SET, and RESET share DAC2 VCC_SET and DAC3 WL_SET.  This
 # fixed, non-programming read profile is used for initial reads and every
 # post-pulse verification so displayed conductance values are comparable.
 rename scan_profile base_scan_profile
 proc scan_profile {{cpu_already_held 0}} {
+    global read_voltage_v
     if {$cpu_already_held ni {0 1}} { error "Invalid CPU-held flag" }
     if {!$cpu_already_held} { hold_cpu }
-    foreach {ch value} {0 0 1 0 2 0.4 3 2.5 4 0 5 0 6 0 9 0.9 10 0.9 11 0.6 12 1.6 13 1.0 14 3.0} {
+    foreach {ch value} [list 0 0 1 0 2 $read_voltage_v 3 2.5 4 0 5 0 6 0 9 0.9 10 0.9 11 0.6 12 1.6 13 1.0 14 3.0] {
         dac $ch $value
     }
     power_mask_value 0x01D0
-    puts "DAC_PROFILE hybrid_read d0=0 d1=0 d2=0.4 d3=2.5 d4=0 d5=0 d6=0 d14_vdda1=3.0 mask=0x01D0"; flush stdout
+    puts "DAC_PROFILE hybrid_read d0=0 d1=0 d2=$read_voltage_v d3=2.5 d4=0 d5=0 d6=0 d14_vdda1=3.0 mask=0x01D0"; flush stdout
 }
 
 # Read-only diagnostic profile for the SET/R10 sense path.  No scan or WB
 # programming command is issued; the outer cleanup restores the same
 # low-voltage scan-read profile.
 proc sense_profile {{cpu_already_held 0}} {
+    global read_voltage_v
     if {$cpu_already_held ni {0 1}} { error "Invalid CPU-held flag" }
     if {!$cpu_already_held} { hold_cpu }
-    foreach {ch value} {0 0 1 0 2 0.4 3 2.5 4 0 5 0 6 0 9 0.9 10 0.9 11 0.6 12 1.6 13 1.0 14 3.0} {
+    foreach {ch value} [list 0 0 1 0 2 $read_voltage_v 3 2.5 4 0 5 0 6 0 9 0.9 10 0.9 11 0.6 12 1.6 13 1.0 14 3.0] {
         dac $ch $value
     }
     power_mask_value 0x01D0
-    puts "DAC_PROFILE sense_read d0=0 d1=0 d2=0.4 d3=2.5 d4=0 d5=0 d6=0 d14_vdda1=3.0 mask=0x01D0"; flush stdout
+    puts "DAC_PROFILE sense_read d0=0 d1=0 d2=$read_voltage_v d3=2.5 d4=0 d5=0 d6=0 d14_vdda1=3.0 mask=0x01D0"; flush stdout
 }
 
 proc hybrid_median5 {values} { return [lindex [lsort -real $values] 2] }
@@ -117,13 +150,14 @@ proc hybrid_read_once {r c label} {
     return [expr {$current_uA / $read_voltage_v}]
 }
 proc hybrid_read5 {r c stage} {
+    global read_voltage_v
     set values {}
     for {set k 1} {$k <= 5} {incr k} {
         cancel_check
         lappend values [hybrid_read_once $r $c "${stage}_${k}"]
     }
     set median [hybrid_median5 $values]
-    puts "EVENT $stage median=[format %.6f $median]uS read_v=0.4"; flush stdout
+    puts "EVENT $stage median=[format %.6f $median]uS read_v=$read_voltage_v"; flush stdout
     return $values
 }
 proc hybrid_sense_read5 {r c stage} {
@@ -144,15 +178,16 @@ proc hybrid_claim {r c transport operation cycle_index pulse_index} {
 }
 
 proc hybrid_wb_pwm {r c operation cycle_index {pulse_index 1} {set_wl {}}} {
+    global set_program_v pwm_reset_v reset_wl_sequence
     set pwm [expr {$operation eq "set" ? 0x10 : 0xF0}]
     if {$operation eq "set"} {
         if {$set_wl ni {0.44 1.09 1.75}} { error "Invalid PWM SET WL step" }
-        set vcc 2.0
+        set vcc $set_program_v
         set wl $set_wl
     } elseif {$operation eq "reset"} {
         if {$pulse_index < 1 || $pulse_index > 10 || $set_wl ne {}} { error "Invalid PWM RESET step" }
-        set vcc 2.5
-        set wl 2.5
+        set vcc $pwm_reset_v
+        set wl [lindex $reset_wl_sequence [expr {$pulse_index-1}]]
     } else {
         error "Invalid PWM programming operation"
     }
@@ -169,22 +204,22 @@ proc hybrid_wb_pwm {r c operation cycle_index {pulse_index 1} {set_wl {}}} {
 }
 
 proc hybrid_scan_pulse {r c operation cycle_index pulse_index wl} {
-    global hold
+    global hold set_program_v scan_reset_v reset_wl_sequence
     hold_cpu
     if {$operation eq "set"} {
         if {$wl ni {0.44 1.09 1.75}} { error "Invalid scan SET WL step" }
-        foreach {ch value} [list 0 0 1 0 2 2.0 3 $wl 4 0 5 0 6 0 14 3.0] { dac $ch $value }
+        foreach {ch value} [list 0 0 1 0 2 $set_program_v 3 $wl 4 0 5 0 6 0 14 3.0] { dac $ch $value }
         power_mask_value 0x01F3
         set opbit 1
         set pulse_label set_pulse
-        set vcc 2.0
+        set vcc $set_program_v
     } elseif {$operation eq "reset"} {
-        if {$pulse_index < 1 || $pulse_index > 10 || $wl != 2.5} { error "Invalid scan RESET step" }
-        foreach {ch value} {0 0 1 0 2 3.0 3 2.5 4 0 5 0 6 0 14 3.0} { dac $ch $value }
+        if {$pulse_index < 1 || $pulse_index > 10 || $wl ni $reset_wl_sequence} { error "Invalid scan RESET step" }
+        foreach {ch value} [list 0 0 1 0 2 $scan_reset_v 3 $wl 4 0 5 0 6 0 14 3.0] { dac $ch $value }
         power_mask_value 0x01F3
         set opbit 0
         set pulse_label reset_pulse
-        set vcc 3.0
+        set vcc $scan_reset_v
     } else {
         error "Invalid scan programming operation"
     }
@@ -273,6 +308,8 @@ proc hybrid_reset {r c cycle_index baseline_values anchor_uS} {
 # Cycle-specific pulse/window and row-disturbance protection is isolated in a
 # separate include so standalone READ/SET/RESET behavior above is unchanged.
 source [file join $runtime_dir cycle_danger.tcl]
+cycle_danger_configure $cycle_profile
+puts "EVENT cycle profile=$cycle_profile requested_mode=$requested_mode selected_delta_uS=$cycle_set_delta_target_uS disturb_delta_uS=$cycle_danger_delta_uS read_v=$read_voltage_v set_v=$set_program_v pwm_reset_v=$pwm_reset_v scan_reset_v=$scan_reset_v reset_wl_max=$resetwl"; flush stdout
 
 set outcome [catch {
     lassign [status_read] h0 h1
@@ -339,5 +376,5 @@ if {$requested_action ne "check"} {
 catch {close_i2c_bridge}
 if {$outcome} { return -options $options $message }
 if {$cleanup} { error "Read-profile restoration failed: $cleanup_message" }
-puts "JOB_COMPLETE $requested_action"; flush stdout
+puts "JOB_COMPLETE $requested_mode"; flush stdout
 exit

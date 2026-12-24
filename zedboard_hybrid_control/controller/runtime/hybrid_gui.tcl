@@ -1,7 +1,7 @@
 # ZedBoard chip-2 FPGA runtime controller used by the local GUI and AI runner.
 #
-# Public GUI operations remain read/set/reset/column/array plus two explicit
-# cycle states.  The hidden
+# Public GUI operations remain read/set/reset/column/array plus six
+# cycle states. The hidden
 # sense operation is read-only and is available for diagnostic AI runs.
 # Programming is
 # internally ordered as scan-read -> WB PWM -> scan-read -> bounded scan
@@ -10,14 +10,14 @@
 # requested cycle endpoint in SET while preserving a comparable five-read
 # verification record after each programming direction.
 #
-# Standalone operations and Cycle state1 use the existing fixed rails:
+# Standalone operations use these fixed rails:
 #   SCAN READ:  DAC2 VCC_SET=0.4 V, DAC3 WL_SET=2.5 V; all other operation rails=0 V
 #   PWM SET:    DAC2 VCC_SET=2.0 V, DAC3 WL_SET=0.44/1.09/1.75 V; others=0 V
 #   SCAN SET:   DAC2 VCC_SET=2.0 V, DAC3 WL_SET=0.44/1.09/1.75 V; others=0 V
 #   PWM RESET:  DAC5 VCC_RESET=2.5 V, DAC4 WL_RESET=2.5 V; others=0 V
 #   SCAN RESET: DAC2 SL/VCC_SET=3.0 V, DAC3 WL_SET=2.5 V, OP_SET=0; others=0 V
-# Cycle state2 uses READ 0.3/2.5 V, SET VCC 2.2 V with the same SET WL
-# sequence, and PWM/scan RESET VCC 3.3 V with WL 2.5/2.7/3.0 V.
+# All cycle states use read 0.3/2.5 V, SET VCC 2.2 V with the same WL steps,
+# and PWM/scan RESET at 2.7 V VCC and 2.5 V WL.
 # Established PWM codes are SET=0x10 and RESET=0xF0.
 # After every job, standby writes 0 V only to DAC2 VCC_SET, DAC3 WL_SET,
 # DAC4 WL_RESET, DAC5 VCC_RESET, and DAC14 VDDA1. Other DACs are untouched.
@@ -25,24 +25,21 @@
 if {$argc != 10} { error "Expected: mode row col setV setWL resetV resetWL hold cycles jobID" }
 lassign $argv requested_action row col setv setwl resetv resetwl hold cycles jobid
 set requested_mode $requested_action
-if {$requested_action ni {check read sense column array set reset cycle_state1 cycle_state2}} {
-    error "ZedBoard controller supports check/read/sense/column/array/set/reset/cycle_state1/cycle_state2 only"
+set runtime_dir [file dirname [file normalize [info script]]]
+source [file join $runtime_dir cycle_danger.tcl]
+set cycle_enabled [dict exists $cycle_thresholds $requested_mode]
+if {!$cycle_enabled && $requested_mode ni {check read sense column array set reset}} {
+    error "Unsupported ZedBoard operation: $requested_mode"
 }
 foreach v [list $row $col] {
     if {![string is integer -strict $v] || $v < 0 || $v > 31} { error "Cell outside 32x32" }
 }
-if {$requested_mode eq "cycle_state1"} {
-    if {$setv != 2.0 || $setwl != 1.75 || $resetv != 2.5 || $resetwl != 2.5} {
-        error "Cycle state1 requires SET 2.0/1.75 V and PWM RESET 2.5/2.5 V"
+if {$cycle_enabled} {
+    if {$setv != 2.2 || $setwl != 1.75 || $resetv != 2.7 || $resetwl != 2.5} {
+        error "$requested_mode requires SET 2.2/1.75 V and RESET 2.7/2.5 V"
     }
-    set cycle_profile state1
     set requested_action cycle
-} elseif {$requested_mode eq "cycle_state2"} {
-    if {$setv != 2.2 || $setwl != 1.75 || $resetv != 3.3 || $resetwl != 3.0} {
-        error "Cycle state2 requires SET 2.2/1.75 V and RESET 3.3/3.0 V"
-    }
-    set cycle_profile state2
-    set requested_action cycle
+    set cycle_profile [string range $requested_mode 6 end]
 } else {
     if {$setv != 2.0 || $setwl != 1.75 || $resetv != 2.5 || $resetwl != 2.5} {
         error "Hybrid GUI rails require SET VCC 2.0 V / WL max 1.75 V and RESET 2.5/2.5 V"
@@ -53,7 +50,6 @@ if {![string is integer -strict $hold] || $hold != 2400 ||
     ![string is integer -strict $cycles] || $cycles < 1 || $cycles > 10 ||
     ![regexp {^[a-f0-9]{32}$} $jobid]} { error "Invalid pulse, cycle count or job ID" }
 
-set runtime_dir [file dirname [file normalize [info script]]]
 set package_root [file normalize [file join $runtime_dir .. ..]]
 set hw_server_url [expr {[info exists ::env(SENSEEVAL_HW_SERVER)] ? $::env(SENSEEVAL_HW_SERVER) : "localhost:3121"}]
 set hw_target_pattern [expr {[info exists ::env(SENSEEVAL_HW_TARGET)] ? $::env(SENSEEVAL_HW_TARGET) : "localhost:3121/xilinx_tcf/Digilent/210248650893"}]
@@ -80,6 +76,7 @@ set controller_source [string map [list $policy_line {# Fixed GUI policy validat
 set marker {source [file join $here cycling.tcl]}
 set marker_index [string first $marker $controller_source]
 if {$marker_index < 0} { error "Controller cycling-main marker not found" }
+lset argv 0 $requested_action
 set action $requested_action
 uplevel #0 [string range $controller_source 0 [expr {$marker_index - 1}]]
 
@@ -89,19 +86,11 @@ set stopfile [file join $gui_run_dir "$jobid.stop"]
 set restoring 0
 set safety_floor_uS 102.0
 set already_set_threshold_uS 200.0
-if {$cycle_profile eq "state2"} {
-    set read_voltage_v 0.3
-    set set_program_v 2.2
-    set pwm_reset_v 3.3
-    set scan_reset_v 3.3
-    set reset_wl_sequence {2.5 2.7 3.0 3.0 3.0 3.0 3.0 3.0 3.0 3.0}
-} else {
-    set read_voltage_v 0.4
-    set set_program_v 2.0
-    set pwm_reset_v 2.5
-    set scan_reset_v 3.0
-    set reset_wl_sequence {2.5 2.5 2.5 2.5 2.5 2.5 2.5 2.5 2.5 2.5}
-}
+set read_voltage_v [expr {$cycle_enabled ? 0.3 : 0.4}]
+set set_program_v $setv
+set pwm_reset_v $resetv
+set scan_reset_v [expr {$cycle_enabled ? $resetv : 3.0}]
+set reset_wl_sequence [lrepeat 10 $resetwl]
 
 # Scan-debug READ, SET, and RESET share DAC2 VCC_SET and DAC3 WL_SET.  This
 # fixed, non-programming read profile is used for initial reads and every
@@ -137,6 +126,11 @@ proc hybrid_vote_ge {values threshold} {
     set count 0
     foreach value $values { if {$value >= $threshold} { incr count } }
     return [expr {$count >= 4 && [hybrid_median5 $values] >= $threshold}]
+}
+proc hybrid_vote_gt {values threshold} {
+    set count 0
+    foreach value $values { if {$value > $threshold} { incr count } }
+    return [expr {$count >= 4 && [hybrid_median5 $values] > $threshold}]
 }
 proc hybrid_vote_le {values threshold} {
     set count 0
@@ -305,11 +299,10 @@ proc hybrid_reset {r c cycle_index baseline_values anchor_uS} {
     return [dict create passed $passed already_reset 0 protected 0 pwm_passed $pwm_passed pwm_pulses 1 scan_pulses $scan_pulses median $median target $target accept $accept values $values]
 }
 
-# Cycle-specific pulse/window and row-disturbance protection is isolated in a
-# separate include so standalone READ/SET/RESET behavior above is unchanged.
-source [file join $runtime_dir cycle_danger.tcl]
-cycle_danger_configure $cycle_profile
-puts "EVENT cycle profile=$cycle_profile requested_mode=$requested_mode selected_delta_uS=$cycle_set_delta_target_uS disturb_delta_uS=$cycle_danger_delta_uS read_v=$read_voltage_v set_v=$set_program_v pwm_reset_v=$pwm_reset_v scan_reset_v=$scan_reset_v reset_wl_max=$resetwl"; flush stdout
+if {$cycle_enabled} {
+    lassign [dict get $cycle_thresholds $requested_mode] set_delta_target_uS disturb_delta_uS
+    puts "EVENT cycle profile=$cycle_profile requested_mode=$requested_mode selected_delta_uS=$set_delta_target_uS disturb_delta_uS=$disturb_delta_uS read_v=$read_voltage_v set_v=$set_program_v pwm_reset_v=$pwm_reset_v scan_reset_v=$scan_reset_v reset_wl_max=$resetwl"; flush stdout
+}
 
 set outcome [catch {
     lassign [status_read] h0 h1
@@ -355,11 +348,9 @@ set outcome [catch {
             cycle {
                 for {set cycle_index 1} {$cycle_index <= $cycles} {incr cycle_index} {
                     set baseline [hybrid_sense_read5 $row $col "cy${cycle_index}_initial_state_sense"]
-                    # Cycle-only policy: exhaust ten PWM plus ten scan pulses
-                    # per direction, then protect all non-selected row cells
-                    # against upward SET disturbance before accepting SET.
-                    set reset_result [cycle_danger_reset_once $row $col $cycle_index $baseline]
-                    set set_result [cycle_danger_guarded_set $row $col $cycle_index [dict get $reset_result values]]
+                    set reset_target [expr {[hybrid_median5 $baseline] - $set_delta_target_uS}]
+                    set reset_result [hybrid_cycle_program $row $col reset $cycle_index $baseline $reset_target]
+                    set set_result [hybrid_guarded_set $row $col $cycle_index [dict get $reset_result values]]
                     puts "EVENT cycle $cycle_index/$cycles complete reset_passed=[dict get $reset_result passed] set_passed=[dict get $set_result passed] reset_median=[format %.6f [dict get $reset_result median]]uS set_median=[format %.6f [dict get $set_result median]]uS"; flush stdout
                 }
             }

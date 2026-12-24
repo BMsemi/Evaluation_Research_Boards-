@@ -10,8 +10,7 @@ Supported GUI operations:
 - Read full array
 - SET
 - RESET
-- Cycle state1
-- Cycle state2
+- Cycle States 1–6
 
 ## Package contents
 
@@ -22,7 +21,7 @@ Supported GUI operations:
 | `controller/` | Vivado Tcl hardware controller |
 | `gui/` | Local browser GUI and server |
 | `host/` | Setup, verification, and result-export tools |
-| `tests/` | Offline software tests |
+| `tests/` | Offline software tests and FPGA rail regression |
 
 ## Requirements
 
@@ -47,19 +46,20 @@ Power must be off while inserting or removing the FMC board or chip.
 | WB PWM RESET | 0 V | 0 V | 0 V | 0 V | 2.5 V | 2.5 V | 10 MHz |
 | Scan RESET (`OP_SET=0`) | 0 V | 0 V | 3.0 V on DAC2/SL | 2.5 V | 0 V | 0 V | 2 MHz |
 
-Cycle state2 uses read 0.3/2.5 V, SET VCC 2.2 V with the same SET WL
-sequence, and PWM/scan RESET VCC 3.3 V with WL 2.5, 2.7, then 3.0 V.
+All cycle states use 0.3 V VCC and 2.5 V WL for scan verification. SET uses
+2.2 V VCC and WL steps of 0.44, 1.09, and 1.75 V. PWM and scan RESET both use
+2.7 V VCC and 2.5 V WL. The clocks and DAC routing follow the table above.
 
-Programming settings:
+| Cycle state | SET target | RESET target | Neighbor increase during SET |
+|---|---:|---:|---:|
+| 1 | +5 µS | −5 µS | +2 µS |
+| 2 | +10 µS | −10 µS | +4 µS |
+| 3 | +15 µS | −15 µS | +5 µS |
+| 4 | +20 µS | −20 µS | +5 µS |
+| 5 | +25 µS | −25 µS | +5 µS |
+| 6 | +30 µS | −30 µS | +5 µS |
 
-- PWM SET code: `0x10`
-- PWM RESET code: `0xF0`
-- Scan pulse length: 2400 clocks
-- SET confirmation: 200 µS or higher
-- Five readings are used for state verification
-- Cycle-only pulse count: 10 PWM followed by 10 scan pulses per direction
-- Cycle state1: selected-cell RESET/SET window 5 µS; neighbor danger +2 µS
-- Cycle state2: selected-cell RESET/SET window 10 µS; neighbor danger +4 µS
+PWM SET uses code `0x10` and PWM RESET uses `0xF0`. Scan pulses use 2400 clocks.
 
 The controller rejects any voltage combination outside the selected operation
 or cycle-state profile.
@@ -107,26 +107,16 @@ at 0.4/2.5 V. The same profile is used after SET and RESET.
    3.0 V, DAC3/WL at 2.5 V, and `OP_SET=0`.
 6. Read the cell again and report the result against the original target.
 
-### Cycle state1 and Cycle state2
+### Cycle States 1–6
 
-The cycle operation adds row-disturbance protection without changing the
-standalone SET, RESET, or read procedures:
-
-1. Read the selected cell and exhaust 10 PWM RESET plus 10 scan RESET pulses.
-   RESET passes at −5 µS for state1 or −10 µS for state2.
-2. Read all 32 cells in the selected row five times immediately before SET.
-   These medians remain fixed for the complete guarded SET operation.
-3. Exhaust 10 PWM SET plus 10 scan SET pulses on the selected cell. SET passes
-   at +5 µS for state1 or +10 µS for state2.
-4. Read the complete row again. The selected cell is excluded from neighbor
-   checks. A non-selected cell is in the danger zone at +2 µS for state1 or
-   +4 µS for state2 relative to its own pre-SET median.
-5. RESET each danger-zone cell until it returns to or below its immutable
-   pre-SET median, then repeat SET on the selected cell and check the row again.
-
-Recovery is bounded to 10 RESET attempts per disturbed cell, four row
-correction scans, and four selected-cell SET rounds. Exhausting a bound fails
-the job and the existing cleanup restores standby. Multi-cycle runs end in SET.
+1. Select a cell, cycle state, and cycle count. Each cycle runs RESET first and then SET.
+2. Each phase uses up to 10 PWM pulses followed by up to 10 scan pulses. Five scan reads
+   verify each pulse, and four must meet the target for the phase to pass.
+3. Before and after SET, the controller scans all 32 cells in the row. It RESETs disturbed
+   neighbors toward their own pre-SET medians and verifies the row again.
+4. After a confirmed reverse SET, recovery uses the remaining PWM pulses and then the
+   remaining scan pulses. It checks the row after each pulse and stops on verified upward
+   movement. The GUI reports direction recovery and the SET target separately.
 
 ## Verify the package
 

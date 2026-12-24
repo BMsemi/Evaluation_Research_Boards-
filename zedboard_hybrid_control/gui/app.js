@@ -6,6 +6,14 @@ const state = {selectedRun: "", manualRun: false, currentMin_uA: 0, currentMax_u
 const els = {chart: $("chart")};
 const DEFAULT_READ_VOLTAGE_V = 0.4;
 const LOG_DISPLAY_FLOOR_US = 0.2;
+const CYCLE_LIMITS = {
+  cycle_state1: {movement: 5, disturbance: 2},
+  cycle_state2: {movement: 10, disturbance: 4},
+  cycle_state3: {movement: 15, disturbance: 5},
+  cycle_state4: {movement: 20, disturbance: 5},
+  cycle_state5: {movement: 25, disturbance: 5},
+  cycle_state6: {movement: 30, disturbance: 5}
+};
 let latest = null, previousMode = "read", refreshInFlight = false;
 const cells = [];
 // Keep one latest valid physical read per crossbar coordinate. The status API
@@ -46,26 +54,26 @@ function rampMetadata(row) {
 function hybridPulseStage(rows, index, transport, operation) {
   const prefix=transport==="wb"?"pwm":"scan";
   const pattern=operation==="set"
-    ? new RegExp(`^cy(\\d+)_after_${prefix}_set_(\\d+)_sense_1$`)
-    : new RegExp(`^cy(\\d+)_after_${prefix}_reset(?:_(\\d+))?_sense_1$`);
+    ? new RegExp(`^cy(?<cycle>\\d+)(?:g\\d+|sr\\d+w(?<wlStep>[1-3]))?_after_${prefix}_set_(?<step>\\d+)_sense_1$`)
+    : new RegExp(`^cy(?<cycle>\\d+)_after_${prefix}_reset(?:_(?<step>\\d+))?_sense_1$`);
   for(let i=index+1;i<rows.length;i+=1){
-    const match=String(rows[i]?.operation||"").match(pattern);
-    if(match)return {cycle:Number(match[1]),step:Number(match[2]||1)};
+    const match=String(rows[i]?.operation||"").match(pattern)?.groups;
+    if(match)return {cycle:Number(match.cycle),step:Number(match.step||1),wlStep:match.wlStep?Number(match.wlStep):null};
     if(rows[i]?.kind==="wb" || /^(set|reset)_pulse$/.test(String(rows[i]?.operation||"")))break;
   }
   return {cycle:null,step:null};
 }
-// Mirror the controller's hard limits for display only.  The controller is the
-// authority that applies and validates these rails on the physical board.
 function hybridPulseRails(operation, transport, stage, parameters={}) {
-  const state2=parameters.mode==="cycle_state2";
+  const cycle=CYCLE_LIMITS[parameters.mode];
   if(operation==="reset"){
-    if(!state2)return {vcc:transport==="scan"?3.0:2.5,wl:2.5};
+    if(cycle&&parameters.reset_v===2.7)return {vcc:2.7,wl:2.5};
+    // Standalone runs and older State 1 runs used split RESET VCC rails.
+    if(parameters.mode!=="cycle_state2")return {vcc:transport==="scan"?3.0:2.5,wl:2.5};
     const resetWl=[2.5,2.7,3.0];
     return {vcc:3.3,wl:resetWl[(stage?.step||0)-1]??3.0};
   }
   const setWl=[0.44,1.09,1.75];
-  return {vcc:parameters.set_v??2.0,wl:setWl[(stage?.step||0)-1]??parameters.set_wl??1.75};
+  return {vcc:parameters.set_v??2.0,wl:setWl[(stage?.wlStep??stage?.step??0)-1]??parameters.set_wl??1.75};
 }
 function adaptScan(row, job, ramp=null, pulseStage=null) {
   const pulse = /^(set|reset)_pulse$/.test(row.operation);
@@ -76,7 +84,7 @@ function adaptScan(row, job, ramp=null, pulseStage=null) {
   const ok = !row.clipped && !ch?.clipped && Number.isFinite(ch?.delta_current_ua);
   const p = job?.parameters || {};
   const rails=pulse?hybridPulseRails(operation,"scan",pulseStage,p):null;
-  const readVoltageV=Number.isFinite(row.read_voltage_v)?row.read_voltage_v:(p.mode==="cycle_state2"?0.3:0.4);
+  const readVoltageV=Number.isFinite(row.read_voltage_v)?row.read_voltage_v:((CYCLE_LIMITS[p.mode]&&p.reset_v===2.7)||p.mode==="cycle_state2"?0.3:0.4);
   return {
     cellAddress: {row: row.row, col: row.col}, operation, stage, job_id: row.job_id,
     ramp: Boolean(ramp || rampMetadata(row)), programOperation: ramp?.op,
@@ -258,10 +266,26 @@ function render(s) {
     return `${meta.op.toUpperCase()}: ${r.operation.includes("_met__")?"target confirmed (10 reads)":"limit reached; target NOT met"}`;
   });
   const latestOutcome=outcomes.at(-1);
-  $("rampResult").textContent=latestOutcome
-    ? `${latestOutcome}${outcomes.length>1?` · ${outcomes.length} completed cell outcomes logged`:""}`
-    : "";
-  $("rampResult").hidden=!outcomes.length;
+  const wrongWay=job?.cycle_wrong_way??[];
+  const latestRecovery=job?.cycle_set_recovery?.at(-1);
+  const recoveryMatch=latestRecovery?.match(/^(Cycle \d+), SET (r\d+\/c\d+), outcome=([a-z_]+)\b/);
+  const recoveryTarget=latestRecovery?.match(/\btarget_passed=([01])\b/)?.[1];
+  const recoveryLabels={
+    direction_restored:"SET direction restored",
+    target_reached:"SET target reached",
+    no_rebound:"No rebound verified",
+    no_pulses:"Pulse budget exhausted"
+  };
+  const recoveryTargetText=recoveryTarget===undefined||recoveryMatch?.[3]==="target_reached"
+    ? "" : (recoveryTarget==="1"?" · SET target reached":" · SET target unmet");
+  const recoveryText=recoveryMatch
+    ? `SET recovery · ${recoveryMatch[1]} · ${recoveryMatch[2]} · ${recoveryLabels[recoveryMatch[3]]??recoveryMatch[3]}${recoveryTargetText}`
+    : latestRecovery;
+  const resultText=wrongWay.length
+    ? `Wrong-way move · ${wrongWay.at(-1).replace(" uS"," µS")}${wrongWay.length>1?` · ${wrongWay.length} recorded`:""}`
+    : (latestOutcome ? `${latestOutcome}${outcomes.length>1?` · ${outcomes.length} completed cell outcomes logged`:""}` : "");
+  $("rampResult").textContent=[resultText,recoveryText].filter(Boolean).join(" | ");
+  $("rampResult").hidden=!resultText&&!recoveryText;
   const summary={history:rows,last};
   state.lastSummary=summary;
   renderHeatmap(all,last);renderChart(summary);highlight();
@@ -277,16 +301,12 @@ function render(s) {
 }
 function modeChanged() {
   const mode=$("operationInput").value,wb=mode.startsWith("wb_"),mac=mode==="scan_mac";
-  const programming=["set","reset","cycle_state1","cycle_state2","array_set","array_reset"].includes(mode);
-  if(mode==="cycle_state2"){
-    $("set_v").value=2.2;$("set_wl").value=1.75;$("reset_v").value=3.3;$("reset_wl").value=3.0;
-    $("rampNote").textContent="Cycle state2: SET/RESET threshold 10 µS, neighbor danger 4 µS. Today's fixed voltage profile is used.";
-  }else{
-    $("set_v").value=2.0;$("set_wl").value=1.75;$("reset_v").value=2.5;$("reset_wl").value=2.5;
-    $("rampNote").textContent=mode==="cycle_state1"
-      ? "Cycle state1: SET/RESET threshold 5 µS, neighbor danger 2 µS. The previously released voltage profile is used."
-      : "Programming voltages are fixed by the controller. Each operation is verified with scan reads and bounded fallback; unused operation rails are held at 0 V.";
-  }
+  const cycle=CYCLE_LIMITS[mode];
+  const programming=Boolean(cycle)||["set","reset","array_set","array_reset"].includes(mode);
+  $("set_v").value=cycle?2.2:2.0;$("set_wl").value=1.75;$("reset_v").value=cycle?2.7:2.5;$("reset_wl").value=2.5;
+  $("rampNote").textContent=cycle
+    ? `SET/RESET threshold ${cycle.movement} µS. Neighbor threshold ${cycle.disturbance} µS. RESET uses 2.7 V VCC and 2.5 V WL.`
+    : "Programming voltages are fixed by the controller. Each operation is verified with scan reads and bounded fallback; unused operation rails are held at 0 V.";
   if(wb&&!previousMode.startsWith("wb_")){$("rowInput").value=0;$("colInput").value=31;}
   if(!wb&&previousMode.startsWith("wb_")){$("rowInput").value=0;$("colInput").value=0;}
   previousMode=mode;

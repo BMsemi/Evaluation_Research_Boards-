@@ -68,17 +68,17 @@ class HybridGuiPackageTests(unittest.TestCase):
         self.assertNotIn("!$below_floor", text)
         self.assertIn("initial_safety_pass=1", text)
 
-    def test_gui_replaces_cycle_with_two_states(self):
-        html = (PACKAGE / "gui" / "index.html").read_text()
+    def test_gui_offers_all_cycle_states(self):
+        html = (PACKAGE / "gui" / "index.html").read_text(encoding="utf-8")
         self.assertNotIn('option value="cycle"', html)
-        self.assertIn('option value="cycle_state1">Cycle state1', html)
-        self.assertIn('option value="cycle_state2">Cycle state2', html)
+        for state in range(1, 7):
+            self.assertIn(f'option value="cycle_state{state}">Cycle state{state}', html)
 
     def test_cycle_order_is_reset_then_set(self):
         text = CONTROLLER.read_text()
         cycle = text[text.index("            cycle {"):]
-        reset_call = cycle.index("set reset_result [cycle_danger_reset_once")
-        set_call = cycle.index("set set_result [cycle_danger_guarded_set")
+        reset_call = cycle.index("set reset_result [hybrid_cycle_program")
+        set_call = cycle.index("set set_result [hybrid_guarded_set")
         self.assertLess(reset_call, set_call)
         self.assertIn("reset_median=", cycle)
         self.assertIn("set_median=", cycle)
@@ -98,14 +98,17 @@ class HybridGuiPackageTests(unittest.TestCase):
         sys.path.insert(0, str(PACKAGE))
         try:
             from model import validate
-            state1 = validate({"mode": "cycle_state1"})
-            state2 = validate({"mode": "cycle_state2"})
+            for state in range(1, 7):
+                with self.subTest(state=state):
+                    mode = f"cycle_state{state}"
+                    request = validate({"mode": mode})
+                    self.assertEqual((2.2, 1.75, 2.7, 2.5), tuple(
+                        request[key] for key in ("set_v", "set_wl", "reset_v", "reset_wl")
+                    ))
+                    with self.assertRaisesRegex(ValueError, "voltage profile is fixed"):
+                        validate({"mode": mode, "reset_v": 3.3})
         finally:
             sys.path.pop(0)
-        self.assertEqual((2.0, 1.75, 2.5, 2.5),
-                         tuple(state1[key] for key in ("set_v", "set_wl", "reset_v", "reset_wl")))
-        self.assertEqual((2.2, 1.75, 3.3, 3.0),
-                         tuple(state2[key] for key in ("set_v", "set_wl", "reset_v", "reset_wl")))
 
     def test_gui_launcher_uses_customer_configuration(self):
         text = (PACKAGE / "gui" / "start_gui.ps1").read_text()

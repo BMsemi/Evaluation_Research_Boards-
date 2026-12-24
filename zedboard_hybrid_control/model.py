@@ -2,28 +2,49 @@
 import math
 from datetime import datetime, timezone
 
-MODES = ["read", "set", "reset", "cycle_state1", "cycle_state2", "column", "array", "check"]
 PATHS = ["READ / R9", "RESET / R11", "SET / R10", "ADC4", "ADC5"]
 DEFAULTS = dict(mode="read", row=0, col=0, set_v=2.0, set_wl=1.75,
                 reset_v=2.5, reset_wl=2.5, hold=2400, cycles=1, dry_run=True,
                 weight_matrix=[[1, 0], [0, 1]], input_vector=[1, 1],
                 program_matrix=False, program_start=0)
+CYCLE_RAILS = {
+    "set_v": 2.2, "set_wl": 1.75, "reset_v": 2.7, "reset_wl": 2.5,
+    "read_v": 0.3, "set_wl_sequence": [0.44, 1.09, 1.75],
+    "pwm_reset_v": 2.7, "scan_reset_v": 2.7, "reset_wl_sequence": [2.5],
+}
 CYCLE_PROFILES = {
     "cycle_state1": {
-        "label": "Cycle state1", "set_v": 2.0, "set_wl": 1.75,
-        "reset_v": 2.5, "reset_wl": 2.5, "read_v": 0.4,
+        **CYCLE_RAILS,
+        "label": "Cycle state1",
         "selected_delta_uS": 5.0, "disturb_delta_uS": 2.0,
-        "pwm_reset_v": 2.5, "scan_reset_v": 3.0,
-        "reset_wl_sequence": [2.5],
     },
     "cycle_state2": {
-        "label": "Cycle state2", "set_v": 2.2, "set_wl": 1.75,
-        "reset_v": 3.3, "reset_wl": 3.0, "read_v": 0.3,
+        **CYCLE_RAILS,
+        "label": "Cycle state2",
         "selected_delta_uS": 10.0, "disturb_delta_uS": 4.0,
-        "pwm_reset_v": 3.3, "scan_reset_v": 3.3,
-        "reset_wl_sequence": [2.5, 2.7, 3.0],
+    },
+    "cycle_state3": {
+        **CYCLE_RAILS,
+        "label": "Cycle state3",
+        "selected_delta_uS": 15.0, "disturb_delta_uS": 5.0,
+    },
+    "cycle_state4": {
+        **CYCLE_RAILS,
+        "label": "Cycle state4",
+        "selected_delta_uS": 20.0, "disturb_delta_uS": 5.0,
+    },
+    "cycle_state5": {
+        **CYCLE_RAILS,
+        "label": "Cycle state5",
+        "selected_delta_uS": 25.0, "disturb_delta_uS": 5.0,
+    },
+    "cycle_state6": {
+        **CYCLE_RAILS,
+        "label": "Cycle state6",
+        "selected_delta_uS": 30.0, "disturb_delta_uS": 5.0,
     },
 }
+MODES = ["read", "set", "reset", *CYCLE_PROFILES, "column", "array", "check"]
 
 def now():
     return datetime.now(timezone.utc).isoformat()
@@ -111,12 +132,26 @@ def plan(p):
             "pulse_ms":p["hold"]/2000,
             "cycle_profile":cycle_profile["label"] if cycle_profile else None,
             "read_profile":f"scan only on shared SET rails: VCC_SET {read_voltage:g} V, WL_SET 2.5 V; all other operation rails 0 V",
-            "program_order":("cycle only: RESET then SET; each direction exhausts ten PWM and ten scan pulses; SET reads the complete row immediately before and after its pulses and retries after neighbor recovery" if cycle_profile else "initial 2-MHz sense read; skip SET if already confirmed; otherwise WB PWM SET at WL 0.44/1.09/1.75 V with verification and early stop; repeat the same scan SET grid only if all PWM levels fail"),
+            "program_order":("RESET then SET, with up to ten PWM pulses followed by up to ten scan pulses per direction. "
+                "Verify each pulse with five scan reads. A verified wrong-way move during SET can trigger bounded recovery."
+                if cycle_profile else "initial 2-MHz sense read; skip SET if already confirmed; otherwise WB PWM SET at WL 0.44/1.09/1.75 V with verification and early stop; repeat the same scan SET grid only if all PWM levels fail"),
+            **({"cycle_wrong_way_rule":"Tolerate backsteps below 5 uS and log them from 2 uS per pulse. "
+                "A reversal of at least 5 uS from the pre-pulse or phase-start median pauses pulsing. "
+                "At least four of five fresh scan reads must confirm the reversal against the same reference.",
+                "cycle_set_recovery":{"trigger":"Confirmed SET reversal",
+                    "pulse_budget":"Use remaining PWM SET pulses, then remaining scan SET pulses, at the same SET VCC and WL. Each transport keeps its original ten-pulse limit.",
+                    "row_check":"Scan row before continuation and after each pulse using its pre-SET references",
+                    "selected_cell_reset":False,
+                    "verification_rule":"At least four of five immediate scans and four of five selected-cell reads in the row recheck must exceed the highest sample in the lowest prior verified row batch.",
+                    "pass_rule":"Verified upward movement passes recovery immediately.",
+                    "set_target_rule":f"The original SET target of initial median plus {selected_delta:g} uS is tracked separately.",
+                    "stop_rule":"Stop on verified upward movement, the original SET target, the pulse limit, or a row guard failure."}}
+                if cycle_profile else {}),
             "decision_policy":(f"cycle only: selected RESET/SET pass at initial -/+{selected_delta:g} µS; a non-selected row cell at pre-SET median +{disturb_delta:g} µS is RESET to its immutable pre-SET reference before selected-cell SET is retried" if cycle_profile else "five-read median/vote; SET confirmed at >=200 µS; RESET baseline -20 µS; exhausted RESET accepts baseline -10 µS"),
             "cycle_danger_zone":({"enabled":True,"set_only":True,
                 "selected_set_delta_uS":selected_delta,"selected_reset_delta_uS":selected_delta,
                 "neighbor_set_delta_uS":disturb_delta,"selected_cell_excluded":True,
-                "max_row_corrections":4,"max_recovery_attempts_per_cell":10,
+                "max_row_corrections":4,"max_recovery_pwm_pulses_per_cell":10,"max_recovery_scan_pulses_per_cell":10,
                 "max_selected_set_rounds":4} if cycle_profile else {"enabled":False}),
             "note":"Plan only; no hardware access or synthetic measurements."}
 

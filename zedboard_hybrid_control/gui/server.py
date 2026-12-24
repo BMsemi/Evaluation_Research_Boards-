@@ -27,7 +27,7 @@ LOCAL_VIVADO=os.environ.get("SENSEEVAL_VIVADO", "C:/Xilinx/Vivado/2022.2/bin/viv
 LOCK=threading.RLock()
 STATE={"busy":False,"job":None,"history":[],"jobs":[],"message":"Check connection to begin."}
 HEATMAP={}
-API_REVISION="zedboard-hybrid-pwm-scan-v6-cycle-state-profiles"
+API_REVISION="zedboard-hybrid-pwm-scan-v7-six-cycle-states"
 
 def cache_heatmap(result):
     if result.get("kind")!="scan" or result.get("clipped") or result.get("operation","").endswith("_pulse"):
@@ -89,11 +89,17 @@ def worker(job):
         with (ROOT/"runs"/f"{ident}.log").open("w",encoding="utf-8") as log:
             remote=RemoteRun(cmd,job,log,update_message)
             for line in remote:
-                if line.startswith(("ERROR:", "RESTORE_FAILED", "Known KC705 JTAG cable not found",
+                if line.startswith(("ERROR:", "RESTORE_FAILED", "Disturbance recovery stopped", "Known KC705 JTAG cable not found",
                                     "Controller timeout", "Controller fault", "ADC not healthy")):
                     errors.append(line.strip())
                 if line.startswith("EVENT "):
-                    with LOCK: STATE["message"]=line.strip()[6:]
+                    event=line.strip()[6:]
+                    with LOCK:
+                        STATE["message"]=event
+                        if event.startswith("WRONG_WAY "):
+                            job.setdefault("cycle_wrong_way",[]).append(event[len("WRONG_WAY "):])
+                        elif event.startswith("SET_RECOVERY_RESULT "):
+                            job.setdefault("cycle_set_recovery",[]).append(event[len("SET_RECOVERY_RESULT "):])
                 if line.startswith("CONTROL_STATUS "):
                     _,h0,h1=line.split(); a,b=int(h0,16),int(h1,16)
                     if b>>224!=0x53435232: raise ValueError("Wrong control image")
@@ -304,7 +310,7 @@ class Handler(BaseHTTPRequestHandler):
                 if STATE["busy"]: return self.reply(409,{"error":"A hardware job is running"})
                 if p["mode"]!="check" and not deployment().get("ready"):
                     return self.reply(409,{"error":deployment().get("reason","Hardware deployment pending")})
-                job={"id":uuid.uuid4().hex,"parameters":p,"state":"running","started":now(),"results":[]}
+                job={"id":uuid.uuid4().hex,"parameters":p,"state":"running","started":now(),"api_revision":API_REVISION,"results":[]}
                 if p["mode"]=="scan_mac":
                     rows=len(p["weight_matrix"]); cols=len(p["weight_matrix"][0])
                     text=f'{rows} {cols} {int(p["program_matrix"])} {p["program_start"]}\n'

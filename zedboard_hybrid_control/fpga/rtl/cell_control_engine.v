@@ -19,6 +19,8 @@
  // Scan op 1 may also request a fabric MAC update with [56]=1 and signed
  // input[55:48]. The selected cell's ADC3 active-minus-baseline measurement is
  // multiplied by that input and accumulated for its packet column.
+// The host owns cycle state thresholds and PWM-to-scan fallback. Every
+// cycle state uses the same WB, scan, and DAC commands below.
 // Runtime DAC writes can set VDDA1 only to 0 V or 3.0 V. VCCD2, range and
 // reference registers remain protected.
 module cell_control_core #(

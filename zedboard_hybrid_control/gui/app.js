@@ -73,7 +73,10 @@ function hybridPulseRails(operation, transport, stage, parameters={}) {
   if(parameters.mode==="form"){
     const step=Math.min((stage?.step||1)-1,2);
     if(operation==="reset")return {vcc:parameters.reset_v,wl:[2.5,2.7,3.0][step]};
-    if(transport==="scan"||stage?.formRecovery)return {vcc:2.2,wl:[0.44,1.09,1.75][step]};
+    if(transport==="scan"||stage?.formRecovery){
+      const vcc=stage?.formRecovery||parameters.set_v!==3.0?2.2:parameters.set_v;
+      return {vcc,wl:[0.44,1.09,1.75][step]};
+    }
     return {vcc:parameters.set_v,wl:parameters.set_wl};
   }
   if(operation==="reset"){
@@ -328,7 +331,7 @@ function modeChanged() {
   const cycle=CYCLE_LIMITS[mode];
   const form=mode==="form";
   const programming=Boolean(cycle)||["set","reset","form","array_set","array_reset"].includes(mode);
-  $("set_v").value=form?2.5:cycle?2.2:2.0;$("set_wl").value=form?1.8:1.75;
+  $("set_v").value=form?3.0:cycle?2.2:2.0;$("set_wl").value=form?1.8:1.75;
   $("reset_v").value=form?3.0:cycle?2.7:2.5;$("reset_wl").value=form?3.0:2.5;
   $("rampNote").textContent=cycle
     ? `SET/RESET threshold ${cycle.movement} µS. Neighbor threshold ${cycle.disturbance} µS. RESET uses 2.7 V VCC and 2.5 V WL.`

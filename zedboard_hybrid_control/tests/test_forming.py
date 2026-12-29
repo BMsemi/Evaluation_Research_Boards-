@@ -19,7 +19,7 @@ class FormingTests(unittest.TestCase):
         self.tcl.eval(self.source[start:end])
         self.tcl.eval((RUNTIME / "forming.tcl").read_text(encoding="utf-8"))
         self.tcl.eval("""
-            set setv 2.5
+            set setv 3.0
             set setwl 1.8
             set events {}
             set calls {}
@@ -51,6 +51,7 @@ class FormingTests(unittest.TestCase):
                 if {$pwm eq ""} { set pwm [expr {$op eq "set" ? 0x10 : 0xF0}] }
                 lappend ::calls [list $r $c $op $wl [format 0x%02X $pwm]]
             }
+            rename hybrid_scan_pulse hardware_scan_pulse
             proc hybrid_scan_pulse {r c op tag pulse wl} {
                 lappend ::calls [list $r $c $op $wl scan]
             }
@@ -177,9 +178,32 @@ class FormingTests(unittest.TestCase):
         outcome = self.run_form([[10] * 5, [20, 20, 20, 20, 61], [25] * 5])
         self.assertIn("outcome=unconfirmed pulses=1", outcome)
 
+    def test_scan_forming_and_neighbor_recovery_use_separate_vcc(self):
+        self.tcl.eval("""
+            set form_enabled 1
+            set set_program_v 2.2
+            set hold 2400
+            set scan_captures {}
+            proc hold_cpu {args} {}
+            proc scan_profile {args} {}
+            proc hybrid_claim {args} {}
+            proc power_mask_value {args} {}
+            proc dac {ch voltage} { set ::scan_dac($ch) $voltage }
+            proc scan_capture {r c op hold args} {
+                lappend ::scan_captures [list $r $c $op $hold $::scan_dac(2) $::scan_dac(3)]
+            }
+            hardware_scan_pulse 0 31 set 1form 50 1.75
+            hardware_scan_pulse 0 9 set 1form_p51_r1_c9 2 1.09
+        """)
+        self.assertEqual(
+            "{0 31 1 2400 3.0 1.75} {0 9 1 2400 2.2 1.09}",
+            self.tcl.eval("set scan_captures"),
+        )
+
     def test_api_and_tcl_preflight_agree_on_the_selected_cell_profile(self):
         request = validate({"mode": "form", "row": 0, "col": 31})
-        self.assertEqual((2.5, 1.8), (request["set_v"], request["set_wl"]))
+        self.assertEqual((3.0, 1.8), (request["set_v"], request["set_wl"]))
+        self.assertEqual(3.0, plan(request)["forming_profile"]["scan_set_v"])
         self.assertEqual(100, plan(request)["forming_pulses_max"])
         self.assertEqual(50, plan(request)["forming_pwm_pulses_max"])
         self.assertEqual(50, plan(request)["forming_scan_pulses_max"])
@@ -189,12 +213,12 @@ class FormingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "single|one"):
             validate({"mode": "form", "cycles": 2})
         with self.assertRaisesRegex(ValueError, "voltage profile is fixed"):
-            validate({"mode": "form", "set_v": 3.0})
+            validate({"mode": "form", "set_v": 3.1})
         preflight = self.source[self.source.index("if {$argc != 10}"):self.source.index("set package_root ")]
         preflight = preflight.replace("source [file join $runtime_dir cycle_danger.tcl]", "")
         self.assertEqual((3.0, 3.0), (request["reset_v"], request["reset_wl"]))
         self.assertEqual([f"cycle_state{i}" for i in range(1, 7)], list(CYCLE_PROFILES))
-        self.tcl.setvar("argv", ("form", 0, 31, 2.5, 1.8, 3.0, 3.0, 2400, 1, "0" * 32))
+        self.tcl.setvar("argv", ("form", 0, 31, 3.0, 1.8, 3.0, 3.0, 2400, 1, "0" * 32))
         self.tcl.eval("set argc [llength $argv]")
         self.tcl.eval(preflight)
         self.assertEqual("form", self.tcl.eval("set requested_action"))
@@ -226,7 +250,7 @@ class FormingTests(unittest.TestCase):
             hardware_wb_pwm 0 9 reset 1form_p2_r1_c9 2
         """)
         self.assertEqual(
-            "{set 2.5 1.8} {0 31 0x20} {set 2.2 0.44} {0 9 0x10} {reset 3.0 2.7} {0 9 0xF0}",
+            "{set 3.0 1.8} {0 31 0x20} {set 2.2 0.44} {0 9 0x10} {reset 3.0 2.7} {0 9 0xF0}",
             self.tcl.eval("set captures"),
         )
         with self.assertRaisesRegex(tkinter.TclError, "Invalid Form PWM step"):

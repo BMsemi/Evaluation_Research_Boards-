@@ -65,23 +65,43 @@ proc hybrid_form_guard {r c pulse references rounds} {
 proc hybrid_form {r c} {
     global setv setwl last_wb_shunt
     set unformed_threshold_uS 50.0
-    puts "EVENT FORM_BEGIN r$r/c$c VCC=$setv V WL=$setwl V pwm_limit=15 initial_limit_uS=$unformed_threshold_uS target_increase_uS=50"
+    set pwm_limit 15
+    set scan_limit 15
+    set scan_wl_steps {0.44 1.09 1.75}
+    puts "EVENT FORM_BEGIN r$r/c$c VCC=$setv V WL=$setwl V pwm_limit=$pwm_limit scan_limit=$scan_limit initial_limit_uS=$unformed_threshold_uS target_increase_uS=50"
     flush stdout
     set values [hybrid_sense_read5 $r $c form_initial_read]
     set initial [hybrid_median5 $values]
     set target [expr {$initial + 50.0}]
     set pulses 0
+    set pwm_pulses 0
+    set scan_pulses 0
     set recovery_rounds 0
     set outcome ineligible
     if {[lindex [lsort -real $values] end] < $unformed_threshold_uS} {
         set references [hybrid_form_neighbor_reads $r $c form_pre]
         set outcome pulse_limit
-        for {set pwm 0x10} {$pwm <= 0xF0} {incr pwm 0x10} {
+        while {$pulses < $pwm_limit + $scan_limit} {
             cancel_check
             incr pulses
-            hybrid_wb_pwm $r $c set 1form $pulses $setwl $pwm
-            set values [hybrid_sense_read5 $r $c "form_after_pwm_set_${pulses}_read"]
-            if {[dict get $last_wb_shunt baseline_clip] || [dict get $last_wb_shunt active_clip]} {
+            if {$pwm_pulses < $pwm_limit} {
+                set transport pwm
+                incr pwm_pulses
+                hybrid_wb_pwm $r $c set 1form $pwm_pulses $setwl [expr {0x10 * $pwm_pulses}]
+                set transport_pulse $pwm_pulses
+            } else {
+                set transport scan
+                if {$scan_pulses == 0} {
+                    puts "EVENT FORM_FALLBACK r$r/c$c remaining_scan=$scan_limit"; flush stdout
+                }
+                set wl [lindex $scan_wl_steps [expr {min($scan_pulses, [llength $scan_wl_steps] - 1)}]]
+                incr scan_pulses
+                hybrid_scan_pulse $r $c set 1form $scan_pulses $wl
+                set transport_pulse $scan_pulses
+            }
+            set values [hybrid_sense_read5 $r $c "form_after_${transport}_set_${transport_pulse}_read"]
+            if {$transport eq "pwm" &&
+                ([dict get $last_wb_shunt baseline_clip] || [dict get $last_wb_shunt active_clip])} {
                 set outcome clipped
                 break
             }
@@ -103,7 +123,7 @@ proc hybrid_form {r c} {
                 break
             }
             # A transient crossing gets a read-only confirmation. If recovery
-            # moved the selected cell below target, continue the same ramp.
+            # moved the selected cell below target, continue the same sequence.
             if {[lindex [lsort -real $values] end] > $target} {
                 if {![hybrid_vote_gt $values $target]} {
                     set values [hybrid_read5 $r $c "form_confirm_${pulses}_read"]
@@ -118,7 +138,7 @@ proc hybrid_form {r c} {
         }
     }
     set final [hybrid_median5 $values]
-    puts [format "EVENT FORM_RESULT outcome=%s pulses=%d initial_uS=%.6f final_uS=%.6f delta_uS=%.6f recovery_rounds=%d" \
-        $outcome $pulses $initial $final [expr {$final - $initial}] $recovery_rounds]
+    puts [format "EVENT FORM_RESULT outcome=%s pulses=%d initial_uS=%.6f final_uS=%.6f delta_uS=%.6f recovery_rounds=%d pwm_pulses=%d scan_pulses=%d" \
+        $outcome $pulses $initial $final [expr {$final - $initial}] $recovery_rounds $pwm_pulses $scan_pulses]
     flush stdout
 }

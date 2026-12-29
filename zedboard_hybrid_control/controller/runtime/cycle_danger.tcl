@@ -14,7 +14,8 @@ set danger_max_row_corrections 4
 set danger_max_set_rounds 4
 
 proc hybrid_cycle_program {r c operation cycle_tag values target {pwm_pulses 0} {scan_pulses 0} {phase_start_median {}}} {
-    global pwm_pulses_per_operation scan_pulses_per_operation reset_wl_sequence
+    global pwm_pulses_per_operation scan_pulses_per_operation reset_wl_sequence last_wb_shunt
+    set form_recovery [string match "1form_*" $cycle_tag]
     set backstep_log_uS 2.0
     set wrong_way_trip_uS 5.0
     if {$operation eq "set"} {
@@ -32,9 +33,10 @@ proc hybrid_cycle_program {r c operation cycle_tag values target {pwm_pulses 0} 
     if {$phase_start_median eq ""} { set phase_start_median $initial_median }
     set passed [$vote $values $target]
     set wrong_way 0
+    set clipped 0
     set pwm_passed 0
     foreach transport {pwm scan} {
-        if {$passed || $wrong_way} { break }
+        if {$passed || $wrong_way || $clipped} { break }
         upvar 0 ${transport}_pulses count
         set limit [set ${transport}_pulses_per_operation]
         while {$count < $limit && !$passed && !$wrong_way} {
@@ -42,12 +44,23 @@ proc hybrid_cycle_program {r c operation cycle_tag values target {pwm_pulses 0} 
             set wl [lindex $wl_sequence $count]
             incr count
             if {$transport eq "pwm"} {
-                hybrid_wb_pwm $r $c $operation $cycle_tag $count $wl
+                # The PWM RESET helper derives WL from the pulse index.
+                if {$form_recovery && $operation eq "reset"} {
+                    hybrid_wb_pwm $r $c $operation $cycle_tag $count
+                } else {
+                    hybrid_wb_pwm $r $c $operation $cycle_tag $count $wl
+                }
             } else {
                 hybrid_scan_pulse $r $c $operation $cycle_tag $count $wl
             }
             set previous $values
             set values [hybrid_sense_read5 $r $c "cy${cycle_tag}_after_${transport}_${operation}_${count}_sense"]
+            if {$form_recovery && $transport eq "pwm" &&
+                ([dict get $last_wb_shunt baseline_clip] || [dict get $last_wb_shunt active_clip])} {
+                set clipped 1
+                puts "EVENT FORM_RECOVERY clipped r$r/c$c operation=$operation pulse=$count"; flush stdout
+                break
+            }
             set passed [$vote $values $target]
             if {$passed} {
                 if {$transport eq "pwm"} { set pwm_passed 1 }
@@ -70,7 +83,7 @@ proc hybrid_cycle_program {r c operation cycle_tag values target {pwm_pulses 0} 
             } elseif {$step_back >= $backstep_log_uS} {
                 puts "EVENT tolerated backstep r$r/c$c operation=$operation transport=$transport pulse=$count step=[format %.3f $step_back]uS net=[format %.3f $net_back]uS"; flush stdout
             }
-            if {$wrong_way} {
+            if {$wrong_way && !$form_recovery} {
                 regexp {^[0-9]+} $cycle_tag cycle_number
                 puts "EVENT WRONG_WAY Cycle $cycle_number, [string toupper $operation] r$r/c$c, [string toupper $transport] pulse $count, [format %.3f $reference] to [format %.3f [hybrid_median5 $values]] uS"; flush stdout
             }

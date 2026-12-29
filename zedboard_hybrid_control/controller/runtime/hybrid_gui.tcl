@@ -1,6 +1,6 @@
 # ZedBoard chip-2 FPGA runtime controller used by the local GUI and AI runner.
 #
-# Public GUI operations remain read/set/reset/column/array plus six
+# Public GUI operations include read/set/reset/form/column/array plus six
 # cycle states. The hidden
 # sense operation is read-only and is available for diagnostic AI runs.
 # Programming is
@@ -28,7 +28,8 @@ set requested_mode $requested_action
 set runtime_dir [file dirname [file normalize [info script]]]
 source [file join $runtime_dir cycle_danger.tcl]
 set cycle_enabled [dict exists $cycle_thresholds $requested_mode]
-if {!$cycle_enabled && $requested_mode ni {check read sense column array set reset}} {
+set form_enabled [expr {$requested_mode eq "form"}]
+if {!$cycle_enabled && $requested_mode ni {check read sense column array set reset form}} {
     error "Unsupported ZedBoard operation: $requested_mode"
 }
 foreach v [list $row $col] {
@@ -40,6 +41,10 @@ if {$cycle_enabled} {
     }
     set requested_action cycle
     set cycle_profile [string range $requested_mode 6 end]
+} elseif {$form_enabled} {
+    if {$setv != 2.5 || $setwl != 1.8 || $resetv != 3.0 || $resetwl != 3.0 || $cycles ne "1"} {
+        error "Form requires one operation with SET 2.5/1.8 V and recovery RESET 3.0/3.0 V maximum"
+    }
 } else {
     if {$setv != 2.0 || $setwl != 1.75 || $resetv != 2.5 || $resetwl != 2.5} {
         error "Hybrid GUI rails require SET VCC 2.0 V / WL max 1.75 V and RESET 2.5/2.5 V"
@@ -69,7 +74,7 @@ set controller_source [read $fh]
 close $fh
 regsub -line {^set here .*$} $controller_source "set here {$runtime_dir}" controller_source
 set frozen_allow {if {$action ni {cycling_screen cycling_run customer_idle}} {error "Only frozen cycling operations allowed"}}
-set gui_allow {if {$action ni {check read sense column array set reset cycle}} {error "Only hybrid GUI operations allowed"}}
+set gui_allow {if {$action ni {check read sense column array set reset cycle form}} {error "Only hybrid GUI operations allowed"}}
 set controller_source [string map [list $frozen_allow $gui_allow] $controller_source]
 set policy_line {source [file join $here fresh_policy.tcl]}
 set controller_source [string map [list $policy_line {# Fixed GUI policy validated by wrapper.}] $controller_source]
@@ -86,11 +91,17 @@ set stopfile [file join $gui_run_dir "$jobid.stop"]
 set restoring 0
 set safety_floor_uS 102.0
 set already_set_threshold_uS 200.0
-set read_voltage_v [expr {$cycle_enabled ? 0.3 : 0.4}]
+set read_voltage_v [expr {$cycle_enabled || $form_enabled ? 0.3 : 0.4}]
 set set_program_v $setv
 set pwm_reset_v $resetv
 set scan_reset_v [expr {$cycle_enabled ? $resetv : 3.0}]
 set reset_wl_sequence [lrepeat 10 $resetwl]
+if {$form_enabled} {
+    # Forming pulses have separate rails. Neighbor SET uses the cycle profile.
+    set set_program_v 2.2
+    set reset_wl_sequence {2.5 2.7 3.0 3.0 3.0 3.0 3.0 3.0 3.0 3.0}
+    source [file join $runtime_dir forming.tcl]
+}
 
 # Scan-debug READ, SET, and RESET share DAC2 VCC_SET and DAC3 WL_SET.  This
 # fixed, non-programming read profile is used for initial reads and every
@@ -171,10 +182,20 @@ proc hybrid_claim {r c transport operation cycle_index pulse_index} {
     puts "EVENT pulse claimed $label"; flush stdout
 }
 
-proc hybrid_wb_pwm {r c operation cycle_index {pulse_index 1} {set_wl {}}} {
+proc hybrid_wb_pwm {r c operation cycle_index {pulse_index 1} {set_wl {}} {form_pwm {}}} {
     global set_program_v pwm_reset_v reset_wl_sequence
     set pwm [expr {$operation eq "set" ? 0x10 : 0xF0}]
-    if {$operation eq "set"} {
+    if {$form_pwm ne ""} {
+        global form_enabled row col setv setwl
+        if {!$form_enabled || $operation ne "set" || $r != $row || $c != $col ||
+            $cycle_index ne "1form" || $set_wl != $setwl || $pulse_index < 1 ||
+            $pulse_index > 15 || $form_pwm != 16 * $pulse_index} {
+            error "Invalid Form PWM step"
+        }
+        set pwm $form_pwm
+        set vcc $setv
+        set wl $setwl
+    } elseif {$operation eq "set"} {
         if {$set_wl ni {0.44 1.09 1.75}} { error "Invalid PWM SET WL step" }
         set vcc $set_program_v
         set wl $set_wl
@@ -344,6 +365,9 @@ set outcome [catch {
             reset {
                 set baseline [hybrid_sense_read5 $row $col initial_state_sense]
                 hybrid_reset $row $col 1 $baseline [hybrid_median5 $baseline]
+            }
+            form {
+                hybrid_form $row $col
             }
             cycle {
                 for {set cycle_index 1} {$cycle_index <= $cycles} {incr cycle_index} {

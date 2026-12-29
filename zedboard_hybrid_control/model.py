@@ -44,7 +44,16 @@ CYCLE_PROFILES = {
         "selected_delta_uS": 30.0, "disturb_delta_uS": 5.0,
     },
 }
-MODES = ["read", "set", "reset", *CYCLE_PROFILES, "column", "array", "check"]
+FORMING_PROFILE = {
+    "set_v": 2.5, "set_wl": 1.8, "reset_v": 3.0, "reset_wl": 3.0, "read_v": 0.3,
+    "unformed_threshold_uS": 50.0, "target_increase_uS": 50.0,
+    "neighbor_limit_uS": 5.0, "absolute_ceiling_uS": 120.0,
+    "pwm_codes": [f"0x{code:02X}" for code in range(0x10, 0xF1, 0x10)],
+    "max_recovery_rounds": 4, "recovery_pwm_limit": 10, "recovery_scan_limit": 10,
+    "recovery_set_v": 2.2, "recovery_set_wl_sequence": [0.44, 1.09, 1.75],
+    "recovery_reset_wl_sequence": [2.5, 2.7, 3.0],
+}
+MODES = ["read", "set", "reset", "form", *CYCLE_PROFILES, "column", "array", "check"]
 
 def now():
     return datetime.now(timezone.utc).isoformat()
@@ -53,10 +62,9 @@ def validate(data):
     if not isinstance(data, dict) or set(data)-set(DEFAULTS):
         raise ValueError("Unknown request fields")
     mode = data.get("mode", DEFAULTS["mode"])
-    cycle_defaults = ({key: CYCLE_PROFILES[mode][key]
-                       for key in ("set_v", "set_wl", "reset_v", "reset_wl")}
-                      if mode in CYCLE_PROFILES else {})
-    p = DEFAULTS | cycle_defaults | data
+    profile = FORMING_PROFILE if mode == "form" else CYCLE_PROFILES.get(mode, DEFAULTS)
+    rails = ("set_v", "set_wl", "reset_v", "reset_wl")
+    p = DEFAULTS | {key: profile[key] for key in rails} | data
     if p["mode"] not in MODES:
         raise ValueError("Unknown operation")
     for key, lo, hi in [("row",0,31),("col",0,31),("hold",20,12000),("cycles",1,10)]:
@@ -65,10 +73,9 @@ def validate(data):
     for key in ("set_v", "set_wl", "reset_v", "reset_wl"):
         if type(p[key]) not in (int,float) or not math.isfinite(p[key]) or not 0 <= p[key] <= 3.3:
             raise ValueError(f"{key} must be 0–3.3 V")
-    expected = ((CYCLE_PROFILES[p["mode"]]["set_v"], CYCLE_PROFILES[p["mode"]]["set_wl"],
-                 CYCLE_PROFILES[p["mode"]]["reset_v"], CYCLE_PROFILES[p["mode"]]["reset_wl"])
-                if p["mode"] in CYCLE_PROFILES else (2.0, 1.75, 2.5, 2.5))
-    if (p["set_v"], p["set_wl"], p["reset_v"], p["reset_wl"]) != expected:
+    if mode == "form" and p["cycles"] != 1:
+        raise ValueError("Form requires one selected-cell operation")
+    if any(p[key] != profile[key] for key in rails):
         label = CYCLE_PROFILES.get(p["mode"], {"label": "Hybrid operation"})["label"]
         raise ValueError(f"{label} voltage profile is fixed")
     if p["hold"] != 2400:
@@ -101,6 +108,19 @@ def validate(data):
 def plan(p):
     m=p["mode"]
     cycle_profile=CYCLE_PROFILES.get(m)
+    if m == "form":
+        profile = FORMING_PROFILE
+        forming_limit = len(profile["pwm_codes"])
+        recovery_limit = 31 * profile["max_recovery_rounds"] * (
+            profile["recovery_pwm_limit"] + profile["recovery_scan_limit"])
+        return {"cells": 1, "test_cell": f'r{p["row"]}/c{p["col"]}',
+                "program_operations_max": forming_limit + recovery_limit,
+                "forming_pulses_max": forming_limit, "recovery_pulses_max": recovery_limit,
+                "forming_profile": profile, "read_v": profile["read_v"], "read_wl": 2.5,
+                "eligibility_rule": "All five initial scans must be below 50 uS",
+                "success_rule": "At least four of five selected-cell scans must be more than 50 uS above the initial median after row recovery",
+                "neighbor_rule": "Correct verified row drift of at least 5 uS from its original median with the opposite operation, then rescan. Stop on column-only drift or exhausted recovery.",
+                "note": "Plan only. No hardware access or synthetic measurements."}
     if m in ("array_set", "array_reset"):
         reset=m=="array_reset"
         return {"cells":1024,"program_operations":1024,

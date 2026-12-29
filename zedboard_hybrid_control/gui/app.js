@@ -57,7 +57,12 @@ function hybridPulseStage(rows, index, transport, operation) {
     ? new RegExp(`^cy(?<cycle>\\d+)(?:g\\d+|sr\\d+w(?<wlStep>[1-3]))?_after_${prefix}_set_(?<step>\\d+)_sense_1$`)
     : new RegExp(`^cy(?<cycle>\\d+)_after_${prefix}_reset(?:_(?<step>\\d+))?_sense_1$`);
   for(let i=index+1;i<rows.length;i+=1){
-    const match=String(rows[i]?.operation||"").match(pattern)?.groups;
+    const label=String(rows[i]?.operation||"");
+    const forming=label.match(/^form_after_pwm_set_(\d+)_read_1$/);
+    if(forming)return {step:Number(forming[1]),form:true};
+    const formRecovery=label.match(/^cy1form_p\d+_r\d+_c\d+_after_(?:pwm|scan)_(?:set|reset)_(\d+)_sense_1$/);
+    if(formRecovery)return {step:Number(formRecovery[1]),formRecovery:true};
+    const match=label.match(pattern)?.groups;
     if(match)return {cycle:Number(match.cycle),step:Number(match.step||1),wlStep:match.wlStep?Number(match.wlStep):null};
     if(rows[i]?.kind==="wb" || /^(set|reset)_pulse$/.test(String(rows[i]?.operation||"")))break;
   }
@@ -65,6 +70,12 @@ function hybridPulseStage(rows, index, transport, operation) {
 }
 function hybridPulseRails(operation, transport, stage, parameters={}) {
   const cycle=CYCLE_LIMITS[parameters.mode];
+  if(parameters.mode==="form"){
+    const step=Math.min((stage?.step||1)-1,2);
+    if(operation==="reset")return {vcc:parameters.reset_v,wl:[2.5,2.7,3.0][step]};
+    if(stage?.formRecovery)return {vcc:2.2,wl:[0.44,1.09,1.75][step]};
+    return {vcc:parameters.set_v,wl:parameters.set_wl};
+  }
   if(operation==="reset"){
     if(cycle&&parameters.reset_v===2.7)return {vcc:2.7,wl:2.5};
     // Standalone runs and older State 1 runs used split RESET VCC rails.
@@ -284,12 +295,25 @@ function render(s) {
   const resultText=wrongWay.length
     ? `Wrong-way move · ${wrongWay.at(-1).replace(" uS"," µS")}${wrongWay.length>1?` · ${wrongWay.length} recorded`:""}`
     : (latestOutcome ? `${latestOutcome}${outcomes.length>1?` · ${outcomes.length} completed cell outcomes logged`:""}` : "");
-  $("rampResult").textContent=[resultText,recoveryText].filter(Boolean).join(" | ");
-  $("rampResult").hidden=!resultText&&!recoveryText;
-  const summary={history:rows,last};
+  const forming=job?.forming_result;
+  const formingLabels={
+    formed:"Formed",ineligible:"Skipped by the forming prescreen",pulse_limit:"Forming pulse limit reached",
+    clipped:"Stopped on PWM current-sense clipping",ceiling:"Stopped at the conductance ceiling",
+    neighbor_disturbance:"Stopped on column disturbance",unconfirmed:"Stopped on an unconfirmed target crossing",
+    neighbor_recovery_limit:"Stopped at the row recovery limit",neighbor_recovery_failed:"Stopped after row recovery failed"
+  };
+  const formingText=forming
+    ? `${formingLabels[forming.outcome]} · ${forming.pulses} forming PWM pulses · ${forming.initial_uS.toFixed(2)} → ${forming.final_uS.toFixed(2)} µS${forming.recovery_rounds ? ` · ${forming.recovery_rounds} row recovery round(s)` : ""}`
+    : "";
+  $("rampResult").textContent=[resultText,recoveryText,formingText].filter(Boolean).join(" | ");
+  $("rampResult").hidden=!resultText&&!recoveryText&&!formingText;
+  const traceRows=job?.parameters.mode==="form"
+    ? rows.filter(row=>cellKey(row.cellAddress)===cellKey(job.parameters))
+    : rows;
+  const summary={history:traceRows,last:traceRows.at(-1)};
   state.lastSummary=summary;
   renderHeatmap(all,last);renderChart(summary);highlight();
-  const points=buildPulseSeries(rows),valid=points.filter(p=>Number.isFinite(p.current)&&p.current>0);
+  const points=buildPulseSeries(traceRows),valid=points.filter(p=>Number.isFinite(p.current)&&p.current>0);
   const setPulses=points.filter(p=>p.op==="set").length;
   const resetPulses=points.filter(p=>p.op==="reset").length;
   const plotRange=conductancePlotRange();
@@ -302,10 +326,13 @@ function render(s) {
 function modeChanged() {
   const mode=$("operationInput").value,wb=mode.startsWith("wb_"),mac=mode==="scan_mac";
   const cycle=CYCLE_LIMITS[mode];
-  const programming=Boolean(cycle)||["set","reset","array_set","array_reset"].includes(mode);
-  $("set_v").value=cycle?2.2:2.0;$("set_wl").value=1.75;$("reset_v").value=cycle?2.7:2.5;$("reset_wl").value=2.5;
+  const form=mode==="form";
+  const programming=Boolean(cycle)||["set","reset","form","array_set","array_reset"].includes(mode);
+  $("set_v").value=form?2.5:cycle?2.2:2.0;$("set_wl").value=form?1.8:1.75;
+  $("reset_v").value=form?3.0:cycle?2.7:2.5;$("reset_wl").value=form?3.0:2.5;
   $("rampNote").textContent=cycle
     ? `SET/RESET threshold ${cycle.movement} µS. Neighbor threshold ${cycle.disturbance} µS. RESET uses 2.7 V VCC and 2.5 V WL.`
+    : form ? "Form starts below 50 µS and targets a rise of more than 50 µS. Row recovery starts at 5 µS of verified neighbor drift."
     : "Programming voltages are fixed by the controller. Each operation is verified with scan reads and bounded fallback; unused operation rails are held at 0 V.";
   if(wb&&!previousMode.startsWith("wb_")){$("rowInput").value=0;$("colInput").value=31;}
   if(!wb&&previousMode.startsWith("wb_")){$("rowInput").value=0;$("colInput").value=0;}
@@ -331,7 +358,7 @@ function parseVector(text) {
 function parameters() {
   const result={mode:$("operationInput").value,row:number("rowInput"),col:number("colInput"),
     set_v:number("set_v"),set_wl:number("set_wl"),reset_v:number("reset_v"),reset_wl:number("reset_wl"),
-    hold:Math.round(number("pulse_ms")*2000),cycles:number("cycles"),dry_run:$("dryRunInput").checked};
+    hold:Math.round(number("pulse_ms")*2000),cycles:$("operationInput").value==="form"?1:number("cycles"),dry_run:$("dryRunInput").checked};
   if(result.mode==="scan_mac") {
     result.weight_matrix=parseMatrix($("weightMatrixInput").value);
     result.input_vector=parseVector($("inputVectorInput").value);

@@ -10,6 +10,7 @@ Supported GUI operations:
 - Read full array
 - SET
 - RESET
+- Form
 - Cycle States 1–6
 
 ## Package contents
@@ -106,6 +107,25 @@ at 0.4/2.5 V. The same profile is used after SET and RESET.
 5. If RESET is not confirmed, apply one scan RESET pulse with DAC2/SL at
    3.0 V, DAC3/WL at 2.5 V, and `OP_SET=0`.
 6. Read the cell again and report the result against the original target.
+
+### Form
+
+1. Select **Form**, enter a row and column, and run. All five initial scan
+   reads must be below 50 µS for the controller to start pulsing.
+2. Form uses up to 15 PWM SET steps (`0x10` through `0xF0`) at 2.5 V VCC
+   and 1.8 V WL. It scan-verifies at 0.3 V VCC and 2.5 V WL. Four of five
+   reads must exceed the original selected-cell median by more than 50 µS.
+3. The controller monitors the selected row and column. Confirmed row drift
+   of 5 µS or more from a neighbor's original median triggers the opposite
+   operation. Recovery SET uses 2.2 V VCC and WL steps of 0.44, 1.09, and
+   1.75 V. Recovery RESET uses 3.0 V VCC and WL steps of 2.5, 2.7, and 3.0 V
+   in both PWM and scan.
+4. The controller rescans the neighbors and verifies the selected cell after
+   recovery. It resumes the PWM ramp if the selected cell is still below
+   target and the neighbors are clear. It stops on column-only drift, failed
+   recovery, or the recovery limit. Recovery is limited to four rounds per
+   Form operation, with up to 10 PWM and 10 scan pulses per neighbor in a
+   round.
 
 ### Cycle States 1–6
 

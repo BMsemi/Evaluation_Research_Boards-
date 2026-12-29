@@ -15,7 +15,7 @@ from ssh_transport import CONNECT_TIMEOUT_SECONDS, MAX_CONNECT_ATTEMPTS, RemoteR
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
-from model import CYCLE_PROFILES, DEFAULTS, MODES, now, validate, plan, decode_scan, decode_wb, decode_trace
+from model import CYCLE_PROFILES, FORMING_PROFILE, DEFAULTS, MODES, now, validate, plan, decode_scan, decode_wb, decode_trace
 HERE=Path(__file__).resolve().parent
 TARGET="zedboard"
 LOCAL_ZEDBOARD=True
@@ -27,7 +27,7 @@ LOCAL_VIVADO=os.environ.get("SENSEEVAL_VIVADO", "C:/Xilinx/Vivado/2022.2/bin/viv
 LOCK=threading.RLock()
 STATE={"busy":False,"job":None,"history":[],"jobs":[],"message":"Check connection to begin."}
 HEATMAP={}
-API_REVISION="zedboard-hybrid-pwm-scan-v7-six-cycle-states"
+API_REVISION="zedboard-hybrid-pwm-scan-v8-forming"
 
 def cache_heatmap(result):
     if result.get("kind")!="scan" or result.get("clipped") or result.get("operation","").endswith("_pulse"):
@@ -65,7 +65,8 @@ def deployment():
 
 def save_result(job,result):
     if result.get("kind")=="scan":
-        profile=CYCLE_PROFILES.get(job.get("parameters",{}).get("mode"))
+        mode=job.get("parameters",{}).get("mode")
+        profile=FORMING_PROFILE if mode=="form" else CYCLE_PROFILES.get(mode)
         result.setdefault("read_voltage_v",profile["read_v"] if profile else 0.4)
     result["job_id"]=job["id"]
     with LOCK:
@@ -100,6 +101,13 @@ def worker(job):
                             job.setdefault("cycle_wrong_way",[]).append(event[len("WRONG_WAY "):])
                         elif event.startswith("SET_RECOVERY_RESULT "):
                             job.setdefault("cycle_set_recovery",[]).append(event[len("SET_RECOVERY_RESULT "):])
+                        elif event.startswith("FORM_RESULT "):
+                            fields=dict(field.split("=",1) for field in event.split()[1:])
+                            job["forming_result"]={
+                                "outcome":fields["outcome"], "pulses":int(fields["pulses"]),
+                                "recovery_rounds":int(fields["recovery_rounds"]),
+                                **{key:float(fields[key]) for key in ("initial_uS","final_uS","delta_uS")},
+                            }
                 if line.startswith("CONTROL_STATUS "):
                     _,h0,h1=line.split(); a,b=int(h0,16),int(h1,16)
                     if b>>224!=0x53435232: raise ValueError("Wrong control image")

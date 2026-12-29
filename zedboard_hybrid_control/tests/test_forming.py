@@ -1,0 +1,202 @@
+import tkinter
+from pathlib import Path
+import unittest
+
+from model import CYCLE_PROFILES, plan, validate
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT / "controller/runtime"
+
+
+
+class FormingTests(unittest.TestCase):
+    def setUp(self):
+        self.tcl = tkinter.Tcl()
+        self.source = (RUNTIME / "hybrid_gui.tcl").read_text(encoding="utf-8")
+        self.tcl.eval((RUNTIME / "cycle_danger.tcl").read_text(encoding="utf-8"))
+        start = self.source.index("proc hybrid_median5 ")
+        end = self.source.index("if {$cycle_enabled}", start)
+        self.tcl.eval(self.source[start:end])
+        self.tcl.eval((RUNTIME / "forming.tcl").read_text(encoding="utf-8"))
+        self.tcl.eval("""
+            set setv 2.5
+            set setwl 1.8
+            set events {}
+            set calls {}
+            set neighbor_reads {}
+            set requested_mode form
+            set reset_wl_sequence {2.5 2.7 3.0 3.0 3.0 3.0 3.0 3.0 3.0 3.0}
+            set last_wb_shunt [dict create baseline_clip 0 active_clip 0]
+            rename hybrid_wb_pwm hardware_wb_pwm
+            rename puts original_puts
+            proc puts {line} { lappend ::events $line }
+            proc cancel_check {} {}
+            proc hybrid_form_neighbor_reads {r c stage} {
+                if {$stage eq "form_pre"} {
+                    return [dict create {0 9} [lrepeat 5 100] {2 31} [lrepeat 5 150]]
+                }
+                if {[llength $::neighbor_reads]} {
+                    lassign [lindex $::neighbor_reads 0] row_value column_value
+                    set ::neighbor_reads [lrange $::neighbor_reads 1 end]
+                } else {
+                    lassign {100 150} row_value column_value
+                }
+                return [dict create {0 9} [lrepeat 5 $row_value] {2 31} [lrepeat 5 $column_value]]
+            }
+            proc hybrid_wb_pwm {r c op tag pulse {wl {}} {pwm {}}} {
+                if {$op eq "reset"} {
+                    if {$wl ne ""} { error "PWM RESET derives WL from the pulse index" }
+                    set wl [lindex $::reset_wl_sequence [expr {$pulse - 1}]]
+                }
+                if {$pwm eq ""} { set pwm [expr {$op eq "set" ? 0x10 : 0xF0}] }
+                lappend ::calls [list $r $c $op $wl [format 0x%02X $pwm]]
+            }
+            proc hybrid_scan_pulse {r c op tag pulse wl} {
+                lappend ::calls [list $r $c $op $wl scan]
+            }
+            proc hybrid_read5 {r c stage} {
+                if {![llength $::readings]} { error "Unexpected verification read" }
+                set values [lindex $::readings 0]
+                set ::readings [lrange $::readings 1 end]
+                return $values
+            }
+            proc hybrid_sense_read5 {r c stage} { return [hybrid_read5 $r $c $stage] }
+        """)
+
+    def run_form(self, readings, neighbor_reads=()):
+        self.tcl.setvar("readings", tuple(tuple(row) for row in readings))
+        self.tcl.setvar("neighbor_reads", tuple(tuple(row) for row in neighbor_reads))
+        self.tcl.eval("hybrid_form 0 31")
+        return self.tcl.eval("lindex $events end")
+
+    def test_pass_is_strictly_greater_than_fifty_and_stops_the_pulses(self):
+        outcome = self.run_form([[40] * 5, [90] * 5, [91, 91, 91, 91, 90]])
+        self.assertIn("outcome=formed pulses=2", outcome)
+        self.assertIn("delta_uS=51.000000", outcome)
+        self.assertEqual("{0 31 set 1.8 0x10} {0 31 set 1.8 0x20}", self.tcl.eval("set calls"))
+
+    def test_ineligible_when_any_initial_read_reaches_fifty(self):
+        outcome = self.run_form([[38, 39, 39, 40, 50]])
+        self.assertIn("outcome=ineligible pulses=0", outcome)
+        self.assertEqual("", self.tcl.eval("set calls"))
+
+    def test_column_only_disturbance_stops_further_pulses(self):
+        outcome = self.run_form([[10] * 5, [25] * 5], [(100, 155)])
+        self.assertIn("outcome=neighbor_disturbance pulses=1", outcome)
+        self.assertIn("FORM_NEIGHBOR r2/c31", self.tcl.eval("set events"))
+        self.assertEqual("1", self.tcl.eval("llength $calls"))
+
+    def test_upward_row_drift_is_reset_before_resuming_the_same_ramp(self):
+        outcome = self.run_form(
+            [[10] * 5, [62] * 5, [105] * 5, [100] * 5, [46] * 5, [64] * 5],
+            [(105, 150), (100, 150), (100, 150)],
+        )
+        self.assertIn("outcome=formed pulses=2", outcome)
+        self.assertIn("recovery_rounds=1", outcome)
+        self.assertIn("delta_uS=54.000000", outcome)
+        self.assertEqual(
+            "{0 31 set 1.8 0x10} {0 9 reset 2.5 0xF0} {0 31 set 1.8 0x20}",
+            self.tcl.eval("set calls"),
+        )
+
+    def test_downward_row_drift_is_set_and_formed_cell_is_not_pulsed_again(self):
+        outcome = self.run_form(
+            [[10] * 5, [59] * 5, [95] * 5, [100] * 5, [63] * 5],
+            [(95, 150), (100, 150)],
+        )
+        self.assertIn("outcome=formed pulses=1", outcome)
+        self.assertEqual("{0 31 set 1.8 0x10} {0 9 set 0.44 0x10}", self.tcl.eval("set calls"))
+
+    def test_recovery_drift_uses_the_immutable_neighbor_baseline(self):
+        outcome = self.run_form(
+            [[10] * 5, [30] * 5, [62] * 5, [106] * 5, [100] * 5, [63] * 5],
+            [(103, 150), (106, 150), (100, 150)],
+        )
+        self.assertIn("outcome=formed pulses=2", outcome)
+        self.assertIn("operation=reset round=1 target_uS=100", self.tcl.eval("set events"))
+
+    def test_recovery_wrong_way_disallows_further_forming(self):
+        outcome = self.run_form(
+            [[10] * 5, [65] * 5, [106] * 5, [111] * 5, [111] * 5, [64] * 5],
+            [(106, 150)],
+        )
+        self.assertIn("outcome=neighbor_recovery_failed pulses=1", outcome)
+        self.assertEqual("{0 31 set 1.8 0x10} {0 9 reset 2.5 0xF0}", self.tcl.eval("set calls"))
+
+    def test_recovery_sweeps_stop_at_the_job_limit(self):
+        self.tcl.eval("set danger_max_row_corrections 1")
+        outcome = self.run_form(
+            [[10] * 5, [65] * 5, [106] * 5, [100] * 5, [64] * 5],
+            [(106, 150), (106, 150)],
+        )
+        self.assertIn("outcome=neighbor_recovery_limit pulses=1", outcome)
+        self.assertEqual("2", self.tcl.eval("llength $calls"))
+
+    def test_recovery_falls_back_to_scan_after_ten_pwm_pulses(self):
+        outcome = self.run_form(
+            [[10] * 5, [65] * 5, [106] * 5] + [[106] * 5] * 10 + [[100] * 5, [64] * 5],
+            [(106, 150), (100, 150)],
+        )
+        self.assertIn("outcome=formed pulses=1", outcome)
+        self.assertEqual("12", self.tcl.eval("llength $calls"))
+        self.assertEqual("0 9 reset 2.5 scan", self.tcl.eval("lindex $calls end"))
+
+    def test_pwm_limit_and_unconfirmed_crossing(self):
+        outcome = self.run_form([[10] * 5] + [[25] * 5 for _ in range(15)])
+        self.assertIn("outcome=pulse_limit pulses=15", outcome)
+        self.assertEqual("0 31 set 1.8 0xF0", self.tcl.eval("lindex $calls end"))
+        outcome = self.run_form([[10] * 5, [20, 20, 20, 20, 61], [25] * 5])
+        self.assertIn("outcome=unconfirmed pulses=1", outcome)
+
+    def test_api_and_tcl_preflight_agree_on_the_selected_cell_profile(self):
+        request = validate({"mode": "form", "row": 0, "col": 31})
+        self.assertEqual((2.5, 1.8), (request["set_v"], request["set_wl"]))
+        self.assertEqual(15, plan(request)["forming_pulses_max"])
+        self.assertEqual(15 + 31 * 4 * 20, plan(request)["program_operations_max"])
+        self.assertEqual(50, plan(request)["forming_profile"]["unformed_threshold_uS"])
+        self.assertEqual("0xF0", plan(request)["forming_profile"]["pwm_codes"][-1])
+        with self.assertRaisesRegex(ValueError, "single|one"):
+            validate({"mode": "form", "cycles": 2})
+        with self.assertRaisesRegex(ValueError, "voltage profile is fixed"):
+            validate({"mode": "form", "set_v": 3.0})
+        preflight = self.source[self.source.index("if {$argc != 10}"):self.source.index("set package_root ")]
+        preflight = preflight.replace("source [file join $runtime_dir cycle_danger.tcl]", "")
+        self.assertEqual((3.0, 3.0), (request["reset_v"], request["reset_wl"]))
+        self.assertEqual([f"cycle_state{i}" for i in range(1, 7)], list(CYCLE_PROFILES))
+        self.tcl.setvar("argv", ("form", 0, 31, 2.5, 1.8, 3.0, 3.0, 2400, 1, "0" * 32))
+        self.tcl.eval("set argc [llength $argv]")
+        self.tcl.eval(preflight)
+        self.assertEqual("form", self.tcl.eval("set requested_action"))
+        self.tcl.eval("lset argv 5 3.3")
+        with self.assertRaisesRegex(tkinter.TclError, "Form requires one operation"):
+            self.tcl.eval(preflight)
+        self.assertIn('<option value="form">Form</option>', (ROOT / "gui/index.html").read_text(encoding="utf-8"))
+
+    def test_pwm_form_and_recovery_use_separate_rails(self):
+        self.tcl.eval("""
+            set form_enabled 1
+            set row 0
+            set col 31
+            set set_program_v 2.2
+            set pwm_reset_v 3.0
+            set captures {}
+            proc hold_cpu {args} {}
+            proc clock_profile {args} {}
+            proc scan_profile {args} {}
+            proc hybrid_claim {args} {}
+            proc phase_p_profile {op vcc wl held} {
+                lappend ::captures [list $op $vcc $wl]
+            }
+            proc wb_capture {r c op pwm args} {
+                lappend ::captures [list $r $c [format 0x%02X $pwm]]
+            }
+            hardware_wb_pwm 0 31 set 1form 2 1.8 0x20
+            hardware_wb_pwm 0 9 set 1form_p2_r1_c9 1 0.44
+            hardware_wb_pwm 0 9 reset 1form_p2_r1_c9 2
+        """)
+        self.assertEqual(
+            "{set 2.5 1.8} {0 31 0x20} {set 2.2 0.44} {0 9 0x10} {reset 3.0 2.7} {0 9 0xF0}",
+            self.tcl.eval("set captures"),
+        )
+        with self.assertRaisesRegex(tkinter.TclError, "Invalid Form PWM step"):
+            self.tcl.eval("hardware_wb_pwm 0 9 set 1form 2 1.8 0x20")

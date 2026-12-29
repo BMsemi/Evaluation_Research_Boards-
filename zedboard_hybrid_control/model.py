@@ -51,6 +51,7 @@ FORMING_PROFILE = {
     "pwm_codes": [f"0x{code:02X}" for code in range(0x10, 0xF1, 0x10)] + ["0xF0"] * 35,
     "scan_pulse_limit": 50, "scan_set_v": 3.0, "scan_set_wl_sequence": [0.44, 1.09, 1.75],
     "max_recovery_rounds": 4, "recovery_pwm_limit": 10, "recovery_scan_limit": 10,
+    "recovery_reset_pwm_limit": 1,
     "recovery_set_v": 2.2, "recovery_set_wl_sequence": [0.44, 1.09, 1.75],
     "recovery_reset_wl_sequence": [2.5, 2.7, 3.0],
 }

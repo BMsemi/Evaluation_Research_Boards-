@@ -16,6 +16,7 @@ set danger_max_set_rounds 4
 proc hybrid_cycle_program {r c operation cycle_tag values target {pwm_pulses 0} {scan_pulses 0} {phase_start_median {}}} {
     global pwm_pulses_per_operation scan_pulses_per_operation reset_wl_sequence last_wb_shunt
     set form_recovery [string match "1form_*" $cycle_tag]
+    set form_reset [expr {$form_recovery && $operation eq "reset"}]
     set backstep_log_uS 2.0
     set wrong_way_trip_uS 5.0
     if {$operation eq "set"} {
@@ -39,13 +40,25 @@ proc hybrid_cycle_program {r c operation cycle_tag values target {pwm_pulses 0} 
         if {$passed || $wrong_way || $clipped} { break }
         upvar 0 ${transport}_pulses count
         set limit [set ${transport}_pulses_per_operation]
+        if {$form_reset} {
+            if {$transport eq "pwm"} {
+                set limit 1
+            } else {
+                set median [hybrid_median5 $values]
+                if {$median <= $target} {
+                    puts "EVENT FORM_RECOVERY inconclusive r$r/c$c target_uS=$target median_uS=$median"; flush stdout
+                    break
+                }
+                puts "EVENT FORM_RECOVERY_SCAN_FALLBACK r$r/c$c target_uS=$target median_uS=$median"; flush stdout
+            }
+        }
         while {$count < $limit && !$passed && !$wrong_way} {
             cancel_check
             set wl [lindex $wl_sequence $count]
             incr count
             if {$transport eq "pwm"} {
                 # The PWM RESET helper derives WL from the pulse index.
-                if {$form_recovery && $operation eq "reset"} {
+                if {$form_reset} {
                     hybrid_wb_pwm $r $c $operation $cycle_tag $count
                 } else {
                     hybrid_wb_pwm $r $c $operation $cycle_tag $count $wl
@@ -55,11 +68,18 @@ proc hybrid_cycle_program {r c operation cycle_tag values target {pwm_pulses 0} 
             }
             set previous $values
             set values [hybrid_sense_read5 $r $c "cy${cycle_tag}_after_${transport}_${operation}_${count}_sense"]
-            if {$form_recovery && $transport eq "pwm" &&
-                ([dict get $last_wb_shunt baseline_clip] || [dict get $last_wb_shunt active_clip])} {
-                set clipped 1
-                puts "EVENT FORM_RECOVERY clipped r$r/c$c operation=$operation pulse=$count"; flush stdout
-                break
+            if {$form_recovery && $transport eq "pwm"} {
+                set baseline_clip [dict get $last_wb_shunt baseline_clip]
+                set active_clip [dict get $last_wb_shunt active_clip]
+                set new_clip [expr {!$baseline_clip && $active_clip}]
+                if {$new_clip || (!$form_reset && $baseline_clip)} {
+                    set clipped 1
+                    puts "EVENT FORM_RECOVERY clipped r$r/c$c operation=$operation pulse=$count baseline_clip=$baseline_clip active_clip=$active_clip"; flush stdout
+                    break
+                }
+                if {$baseline_clip} {
+                    puts "EVENT FORM_RECOVERY baseline_clipped r$r/c$c relying_on_scan_verification=1"; flush stdout
+                }
             }
             set passed [$vote $values $target]
             if {$passed} {

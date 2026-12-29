@@ -246,8 +246,11 @@ proc hybrid_scan_pulse {r c operation cycle_index pulse_index wl} {
     # Vivado 2022.2 embeds Tcl 8.5, which does not provide Tcl 8.6's
     # try/finally command.  Preserve the pulse error while always returning the
     # board to the scan-read profile.
+    # Form recovery RESET starts from valid scans. A clipped programming
+    # frame on the R9/R10/R11 channels must halt recovery.
+    set allow_program_clip [expr {!($operation eq "reset" && [string match "1form_*" $cycle_index])}]
     set pulse_outcome [catch {
-        scan_capture $r $c $opbit $hold $pulse_label 1 1
+        scan_capture $r $c $opbit $hold $pulse_label 1 $allow_program_clip
     } pulse_message pulse_options]
     set restore_outcome [catch {
         hold_cpu

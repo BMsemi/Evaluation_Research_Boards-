@@ -141,18 +141,45 @@ class FormingTests(unittest.TestCase):
         self.assertEqual("12", self.tcl.eval("llength $calls"))
         self.assertEqual("0 9 reset 2.5 scan", self.tcl.eval("lindex $calls end"))
 
-    def test_pwm_limit_and_unconfirmed_crossing(self):
-        outcome = self.run_form([[10] * 5] + [[25] * 5 for _ in range(15)])
-        self.assertIn("outcome=pulse_limit pulses=15", outcome)
+    def test_scan_fallback_uses_the_full_bounded_sequence(self):
+        outcome = self.run_form([[10] * 5] + [[25] * 5] * 30)
+        self.assertIn("outcome=pulse_limit pulses=30", outcome)
+        self.assertIn("pwm_pulses=15 scan_pulses=15", outcome)
+        self.assertEqual(
+            "{0 31 set 1.8 0xF0} {0 31 set 0.44 scan} {0 31 set 1.09 scan} {0 31 set 1.75 scan}",
+            self.tcl.eval("lrange $calls 14 17"),
+        )
+        self.assertEqual("0 31 set 1.75 scan", self.tcl.eval("lindex $calls end"))
+
+    def test_pass_on_last_pwm_pulse_skips_scan_fallback(self):
+        outcome = self.run_form([[10] * 5] + [[25] * 5] * 14 + [[65] * 5])
+        self.assertIn("outcome=formed pulses=15", outcome)
+        self.assertIn("pwm_pulses=15 scan_pulses=0", outcome)
         self.assertEqual("0 31 set 1.8 0xF0", self.tcl.eval("lindex $calls end"))
+
+    def test_scan_fallback_recovers_row_drift_before_resuming(self):
+        outcome = self.run_form(
+            [[10] * 5] + [[25] * 5] * 15 + [[62] * 5, [105] * 5, [100] * 5, [46] * 5, [64] * 5],
+            [(100, 150)] * 15 + [(105, 150), (100, 150), (100, 150)],
+        )
+        self.assertIn("outcome=formed pulses=17", outcome)
+        self.assertIn("recovery_rounds=1 pwm_pulses=15 scan_pulses=2", outcome)
+        self.assertEqual(
+            "{0 31 set 0.44 scan} {0 9 reset 2.5 0xF0} {0 31 set 1.09 scan}",
+            self.tcl.eval("lrange $calls 15 end"),
+        )
+
+    def test_unconfirmed_crossing_stops_forming(self):
         outcome = self.run_form([[10] * 5, [20, 20, 20, 20, 61], [25] * 5])
         self.assertIn("outcome=unconfirmed pulses=1", outcome)
 
     def test_api_and_tcl_preflight_agree_on_the_selected_cell_profile(self):
         request = validate({"mode": "form", "row": 0, "col": 31})
         self.assertEqual((2.5, 1.8), (request["set_v"], request["set_wl"]))
-        self.assertEqual(15, plan(request)["forming_pulses_max"])
-        self.assertEqual(15 + 31 * 4 * 20, plan(request)["program_operations_max"])
+        self.assertEqual(30, plan(request)["forming_pulses_max"])
+        self.assertEqual(15, plan(request)["forming_pwm_pulses_max"])
+        self.assertEqual(15, plan(request)["forming_scan_pulses_max"])
+        self.assertEqual(30 + 31 * 4 * 20, plan(request)["program_operations_max"])
         self.assertEqual(50, plan(request)["forming_profile"]["unformed_threshold_uS"])
         self.assertEqual("0xF0", plan(request)["forming_profile"]["pwm_codes"][-1])
         with self.assertRaisesRegex(ValueError, "single|one"):

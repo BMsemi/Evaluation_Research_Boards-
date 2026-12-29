@@ -58,8 +58,8 @@ function hybridPulseStage(rows, index, transport, operation) {
     : new RegExp(`^cy(?<cycle>\\d+)_after_${prefix}_reset(?:_(?<step>\\d+))?_sense_1$`);
   for(let i=index+1;i<rows.length;i+=1){
     const label=String(rows[i]?.operation||"");
-    const forming=label.match(/^form_after_pwm_set_(\d+)_read_1$/);
-    if(forming)return {step:Number(forming[1]),form:true};
+    const forming=label.match(/^form_after_(?:pwm|scan)_set_(\d+)_read_1$/);
+    if(forming)return {step:Number(forming[1])};
     const formRecovery=label.match(/^cy1form_p\d+_r\d+_c\d+_after_(?:pwm|scan)_(?:set|reset)_(\d+)_sense_1$/);
     if(formRecovery)return {step:Number(formRecovery[1]),formRecovery:true};
     const match=label.match(pattern)?.groups;
@@ -73,7 +73,7 @@ function hybridPulseRails(operation, transport, stage, parameters={}) {
   if(parameters.mode==="form"){
     const step=Math.min((stage?.step||1)-1,2);
     if(operation==="reset")return {vcc:parameters.reset_v,wl:[2.5,2.7,3.0][step]};
-    if(stage?.formRecovery)return {vcc:2.2,wl:[0.44,1.09,1.75][step]};
+    if(transport==="scan"||stage?.formRecovery)return {vcc:2.2,wl:[0.44,1.09,1.75][step]};
     return {vcc:parameters.set_v,wl:parameters.set_wl};
   }
   if(operation==="reset"){
@@ -303,7 +303,7 @@ function render(s) {
     neighbor_recovery_limit:"Stopped at the row recovery limit",neighbor_recovery_failed:"Stopped after row recovery failed"
   };
   const formingText=forming
-    ? `${formingLabels[forming.outcome]} · ${forming.pulses} forming PWM pulses · ${forming.initial_uS.toFixed(2)} → ${forming.final_uS.toFixed(2)} µS${forming.recovery_rounds ? ` · ${forming.recovery_rounds} row recovery round(s)` : ""}`
+    ? `${formingLabels[forming.outcome]} · ${forming.pwm_pulses??forming.pulses} PWM + ${forming.scan_pulses??0} scan · ${forming.initial_uS.toFixed(2)} → ${forming.final_uS.toFixed(2)} µS${forming.recovery_rounds ? ` · ${forming.recovery_rounds} row recovery round(s)` : ""}`
     : "";
   $("rampResult").textContent=[resultText,recoveryText,formingText].filter(Boolean).join(" | ");
   $("rampResult").hidden=!resultText&&!recoveryText&&!formingText;
@@ -332,7 +332,7 @@ function modeChanged() {
   $("reset_v").value=form?3.0:cycle?2.7:2.5;$("reset_wl").value=form?3.0:2.5;
   $("rampNote").textContent=cycle
     ? `SET/RESET threshold ${cycle.movement} µS. Neighbor threshold ${cycle.disturbance} µS. RESET uses 2.7 V VCC and 2.5 V WL.`
-    : form ? "Form starts below 50 µS and targets a rise of more than 50 µS. Row recovery starts at 5 µS of verified neighbor drift."
+    : form ? "Form uses up to 15 PWM SET pulses, then up to 15 scan SET pulses if needed. Row recovery starts at 5 µS of verified neighbor drift."
     : "Programming voltages are fixed by the controller. Each operation is verified with scan reads and bounded fallback; unused operation rails are held at 0 V.";
   if(wb&&!previousMode.startsWith("wb_")){$("rowInput").value=0;$("colInput").value=31;}
   if(!wb&&previousMode.startsWith("wb_")){$("rowInput").value=0;$("colInput").value=0;}

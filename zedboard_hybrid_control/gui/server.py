@@ -27,7 +27,7 @@ LOCAL_VIVADO=os.environ.get("SENSEEVAL_VIVADO", "C:/Xilinx/Vivado/2022.2/bin/viv
 LOCK=threading.RLock()
 STATE={"busy":False,"job":None,"history":[],"jobs":[],"message":"Check connection to begin."}
 HEATMAP={}
-API_REVISION="zedboard-hybrid-pwm-scan-v8-forming"
+API_REVISION="zedboard-hybrid-pwm-scan-v9-forming-scan-fallback"
 
 def cache_heatmap(result):
     if result.get("kind")!="scan" or result.get("clipped") or result.get("operation","").endswith("_pulse"):
@@ -105,6 +105,8 @@ def worker(job):
                             fields=dict(field.split("=",1) for field in event.split()[1:])
                             job["forming_result"]={
                                 "outcome":fields["outcome"], "pulses":int(fields["pulses"]),
+                                "pwm_pulses":int(fields.get("pwm_pulses",fields["pulses"])),
+                                "scan_pulses":int(fields.get("scan_pulses",0)),
                                 "recovery_rounds":int(fields["recovery_rounds"]),
                                 **{key:float(fields[key]) for key in ("initial_uS","final_uS","delta_uS")},
                             }

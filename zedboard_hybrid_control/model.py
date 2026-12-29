@@ -49,6 +49,7 @@ FORMING_PROFILE = {
     "unformed_threshold_uS": 50.0, "target_increase_uS": 50.0,
     "neighbor_limit_uS": 5.0, "absolute_ceiling_uS": 120.0,
     "pwm_codes": [f"0x{code:02X}" for code in range(0x10, 0xF1, 0x10)],
+    "scan_pulse_limit": 15, "scan_set_v": 2.2, "scan_set_wl_sequence": [0.44, 1.09, 1.75],
     "max_recovery_rounds": 4, "recovery_pwm_limit": 10, "recovery_scan_limit": 10,
     "recovery_set_v": 2.2, "recovery_set_wl_sequence": [0.44, 1.09, 1.75],
     "recovery_reset_wl_sequence": [2.5, 2.7, 3.0],
@@ -110,13 +111,17 @@ def plan(p):
     cycle_profile=CYCLE_PROFILES.get(m)
     if m == "form":
         profile = FORMING_PROFILE
-        forming_limit = len(profile["pwm_codes"])
+        pwm_limit = len(profile["pwm_codes"])
+        scan_limit = profile["scan_pulse_limit"]
+        forming_limit = pwm_limit + scan_limit
         recovery_limit = 31 * profile["max_recovery_rounds"] * (
             profile["recovery_pwm_limit"] + profile["recovery_scan_limit"])
         return {"cells": 1, "test_cell": f'r{p["row"]}/c{p["col"]}',
                 "program_operations_max": forming_limit + recovery_limit,
                 "forming_pulses_max": forming_limit, "recovery_pulses_max": recovery_limit,
+                "forming_pwm_pulses_max": pwm_limit, "forming_scan_pulses_max": scan_limit,
                 "forming_profile": profile, "read_v": profile["read_v"], "read_wl": 2.5,
+                "program_order": "Scan prescreen, then PWM SET, then scan SET if needed. Verify the selected cell and neighbors after each pulse.",
                 "eligibility_rule": "All five initial scans must be below 50 uS",
                 "success_rule": "At least four of five selected-cell scans must be more than 50 uS above the initial median after row recovery",
                 "neighbor_rule": "Correct verified row drift of at least 5 uS from its original median with the opposite operation, then rescan. Stop on column-only drift or exhausted recovery.",

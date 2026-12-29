@@ -332,7 +332,7 @@ function modeChanged() {
   $("reset_v").value=form?3.0:cycle?2.7:2.5;$("reset_wl").value=form?3.0:2.5;
   $("rampNote").textContent=cycle
     ? `SET/RESET threshold ${cycle.movement} µS. Neighbor threshold ${cycle.disturbance} µS. RESET uses 2.7 V VCC and 2.5 V WL.`
-    : form ? "Form uses up to 15 PWM SET pulses, then up to 15 scan SET pulses if needed. Row recovery starts at 5 µS of verified neighbor drift."
+    : form ? "Form uses up to 50 PWM SET pulses, then up to 50 scan SET pulses if needed. Row recovery starts at 5 µS of verified neighbor drift."
     : "Programming voltages are fixed by the controller. Each operation is verified with scan reads and bounded fallback; unused operation rails are held at 0 V.";
   if(wb&&!previousMode.startsWith("wb_")){$("rowInput").value=0;$("colInput").value=31;}
   if(!wb&&previousMode.startsWith("wb_")){$("rowInput").value=0;$("colInput").value=0;}

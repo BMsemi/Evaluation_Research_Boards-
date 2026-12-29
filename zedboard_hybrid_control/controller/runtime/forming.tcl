@@ -65,8 +65,8 @@ proc hybrid_form_guard {r c pulse references rounds} {
 proc hybrid_form {r c} {
     global setv setwl last_wb_shunt
     set unformed_threshold_uS 50.0
-    set pwm_limit 15
-    set scan_limit 15
+    set pwm_limit 50
+    set scan_limit 50
     set scan_wl_steps {0.44 1.09 1.75}
     puts "EVENT FORM_BEGIN r$r/c$c VCC=$setv V WL=$setwl V pwm_limit=$pwm_limit scan_limit=$scan_limit initial_limit_uS=$unformed_threshold_uS target_increase_uS=50"
     flush stdout
@@ -87,7 +87,9 @@ proc hybrid_form {r c} {
             if {$pwm_pulses < $pwm_limit} {
                 set transport pwm
                 incr pwm_pulses
-                hybrid_wb_pwm $r $c set 1form $pwm_pulses $setwl [expr {0x10 * $pwm_pulses}]
+                # Hold the highest supported PWM code after the initial ramp.
+                set pwm_code [expr {min(0xF0, 0x10 * $pwm_pulses)}]
+                hybrid_wb_pwm $r $c set 1form $pwm_pulses $setwl $pwm_code
                 set transport_pulse $pwm_pulses
             } else {
                 set transport scan

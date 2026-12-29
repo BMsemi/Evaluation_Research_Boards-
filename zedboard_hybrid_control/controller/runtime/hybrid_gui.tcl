@@ -189,7 +189,7 @@ proc hybrid_wb_pwm {r c operation cycle_index {pulse_index 1} {set_wl {}} {form_
         global form_enabled row col setv setwl
         if {!$form_enabled || $operation ne "set" || $r != $row || $c != $col ||
             $cycle_index ne "1form" || $set_wl != $setwl || $pulse_index < 1 ||
-            $pulse_index > 15 || $form_pwm != 16 * $pulse_index} {
+            $pulse_index > 50 || $form_pwm != min(0xF0, 0x10 * $pulse_index)} {
             error "Invalid Form PWM step"
         }
         set pwm $form_pwm

@@ -90,10 +90,15 @@ at 0.4/2.5 V. The same profile is used after SET and RESET.
    SET as already confirmed and do not apply a pulse.
 2. Keep the SET target fixed at 200 µS; later verification reads do not create
    a new baseline.
-3. Apply WB PWM SET at WL 0.44, 1.09, then 1.75 V.
-4. Read after every PWM step and stop when SET is confirmed.
-5. If all three PWM steps fail, repeat the same three WL levels using scan SET.
-6. Read after every scan SET step and stop when SET is confirmed.
+3. Use up to 10 PWM pulses and then up to 10 scan pulses as needed. Both
+   use WL steps of 0.44, 1.09, and 1.75 V, then hold at 1.75 V. Five
+   scan reads verify each pulse. Stop when SET is confirmed.
+4. Scan the row before and after SET. RESET neighbors with a verified
+   rise of at least 5 µS from their own original median.
+5. A confirmed wrong-way move of at least 5 µS triggers reverse SET
+   recovery. It uses the remaining pulse budget and checks the row after
+   each pulse. Verified upward movement ends recovery. The GUI reports
+   direction recovery and the 200 µS target separately.
 
 ### RESET
 
@@ -101,12 +106,12 @@ at 0.4/2.5 V. The same profile is used after SET and RESET.
 2. Use that first pre-RESET median to set the target and check the 102 µS
    safety floor. If the first median is at or below the floor, report the cell
    as already protected and do not apply a pulse.
-3. Apply WB PWM RESET.
-4. Read the cell again. A result below 102 µS is allowed because the safety
-   floor is checked only on the first pre-RESET read.
-5. If RESET is not confirmed, apply one scan RESET pulse with DAC2/SL at
-   3.0 V, DAC3/WL at 2.5 V, and `OP_SET=0`.
-6. Read the cell again and report the result against the original target.
+3. Use up to 10 PWM RESET pulses and then up to 10 scan RESET pulses as
+   needed. Take five scan reads after each pulse. Stop on the target or
+   a confirmed wrong-way move of at least 5 µS.
+4. If the pulse budget runs out, the controller can accept a verified
+   drop of at least 10 µS from the initial median. Verification applies
+   to the selected cell.
 
 ### Form
 

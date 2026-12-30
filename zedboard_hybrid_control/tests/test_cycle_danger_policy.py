@@ -17,12 +17,24 @@ class CycleDangerPolicyTests(unittest.TestCase):
         first = self.controller.index("proc hybrid_median5")
         last = self.controller.index("proc hybrid_read_once", first)
         self.tcl.eval(self.controller[first:last])
+        first = self.controller.index("proc hybrid_set ")
+        last = self.controller.index("if {$cycle_enabled}", first)
+        self.tcl.eval(self.controller[first:last])
         self.tcl.eval("""
             set reset_wl_sequence [lrepeat 10 2.5]
+            set safety_floor_uS 102.0
+            set already_set_threshold_uS 200.0
+            set disturb_delta_uS 5.0
             set calls {}
             set read_batches {}
             proc cancel_check {} {}
-            proc hybrid_wb_pwm {r c operation tag pulse wl} { lappend ::calls "$operation:pwm:$pulse:$wl" }
+            proc hybrid_wb_pwm {r c operation tag pulse {wl {}}} {
+                if {[info exists ::requested_mode] && $::requested_mode in {set reset} && $operation eq "reset"} {
+                    if {$wl ne ""} { error "PWM RESET derives WL from the pulse index" }
+                    set wl [lindex $::reset_wl_sequence [expr {$pulse - 1}]]
+                }
+                lappend ::calls "$operation:pwm:$pulse:$wl"
+            }
             proc hybrid_scan_pulse {r c operation tag pulse wl} { lappend ::calls "$operation:scan:$pulse:$wl" }
             proc hybrid_sense_read5 {r c stage} {
                 if {[llength $::read_batches] == 0} { error "Unexpected pulse or confirmation read" }
@@ -46,7 +58,14 @@ class CycleDangerPolicyTests(unittest.TestCase):
                     ))
                     expected = self.tcl.splitlist(self.tcl.eval(f"dict get $cycle_thresholds {mode}"))
                     self.assertEqual((movement, neighbor), tuple(map(float, expected)))
-            self.assertFalse(plan(validate({"mode": "set"}))["cycle_danger_zone"]["enabled"])
+            standalone_set = plan(validate({"mode": "set"}))
+            standalone_reset = plan(validate({"mode": "reset"}))
+            self.assertEqual(5.0, standalone_set["cycle_danger_zone"]["neighbor_set_delta_uS"])
+            self.assertTrue(standalone_set["standalone_guardrails"]["set_reverse_recovery"])
+            self.assertFalse(standalone_reset["cycle_danger_zone"]["enabled"])
+            self.assertFalse(standalone_reset["standalone_guardrails"]["set_reverse_recovery"])
+            self.assertEqual(20, standalone_set["program_operations_max"])
+            self.assertEqual(20, standalone_reset["program_operations_max"])
         finally:
             sys.path.pop(0)
 
@@ -64,13 +83,81 @@ class CycleDangerPolicyTests(unittest.TestCase):
                 self.assertEqual(mode.removeprefix("cycle_"), self.tcl.eval("set cycle_profile"))
 
     def test_reset_stops_on_target(self):
-        self.tcl.eval("set read_batches {{139 139 139 139 140}}")
+        self.tcl.eval("set requested_mode cycle_state1; set read_batches {{139 139 139 139 140}}")
         result = self.tcl.eval("hybrid_cycle_program 0 31 reset 1 {170 170 170 170 170} 140")
         self.assertEqual("reset:pwm:1:2.5", self.tcl.eval("set calls"))
         self.assertEqual("1", self.tcl.eval(f"dict get {{{result}}} passed"))
 
+    def test_standalone_set_preserves_target_and_recovers_a_disturbed_neighbor(self):
+        self.tcl.eval("""
+            set requested_mode set
+            set read_batches {{204 204 204 204 204} {150 150 150 150 150}}
+            proc hybrid_read_row5 {r stage} {
+                set values [dict create]
+                for {set c 0} {$c < 32} {incr c} { dict set values $c [lrepeat 5 150] }
+                if {$stage ne "cy1_danger_pre_baseline"} { dict set values 31 [lrepeat 5 204] }
+                if {$stage eq "cy1_danger_post1_sweep1"} { dict set values 7 [lrepeat 5 156] }
+                return $values
+            }
+            set result [hybrid_set 0 31 1 [lrepeat 5 150]]
+        """)
+        self.assertEqual("set:pwm:1:0.44 reset:pwm:1:2.5", self.tcl.eval("set calls"))
+        self.assertEqual("200.0", self.tcl.eval("dict get $result target"))
+        self.assertEqual("1", self.tcl.eval("dict get $result passed"))
+        self.tcl.eval("set calls {}; set result [hybrid_set 0 31 1 [lrepeat 5 200]]")
+        self.assertEqual("", self.tcl.eval("set calls"))
+        self.assertEqual("1", self.tcl.eval("dict get $result already_set"))
+
+    def test_standalone_set_recovers_direction_within_its_budget(self):
+        self.tcl.eval("""
+            set requested_mode set
+            set read_batches {{144 144 144 144 144} {143 143 143 143 143} {148 148 148 148 148}}
+            set stages {}
+            proc hybrid_read_row5 {r stage} { return [dict create 31 [lrepeat 5 150]] }
+            proc hybrid_clear_danger_zone {r c tag stage row_baseline recovered} {
+                lappend ::stages $stage
+                return [dict create row_values [dict create $c $::last_values] scans 1 recovery_operations 0 recovery_pwm_pulses 0 recovery_scan_pulses 0 recovered_cols {}]
+            }
+            set result [hybrid_set 0 31 1 [lrepeat 5 150]]
+        """)
+        self.assertEqual("set:pwm:1:0.44 set:pwm:2:0.44", self.tcl.eval("set calls"))
+        self.assertEqual("post1 setrecovery1_pwmp2", self.tcl.eval("set stages"))
+        self.assertEqual("1", self.tcl.eval("dict get $result wrong_way"))
+        self.assertEqual("0", self.tcl.eval("dict get $result passed"))
+
+    def test_standalone_reset_preserves_safety_floor_and_stops_wrong_way(self):
+        self.tcl.eval("""
+            set requested_mode reset
+            set protected [hybrid_reset 0 31 1 [lrepeat 5 102] 102]
+        """)
+        self.assertEqual("1", self.tcl.eval("dict get $protected protected"))
+        self.assertEqual("", self.tcl.eval("set calls"))
+        self.tcl.eval("""
+            set read_batches {{177 177 177 177 177} {176 176 176 176 176}}
+            set result [hybrid_reset 0 31 1 [lrepeat 5 170] 170]
+        """)
+        self.assertEqual("reset:pwm:1:2.5", self.tcl.eval("set calls"))
+        self.assertEqual("1", self.tcl.eval("dict get $result wrong_way"))
+        self.assertEqual("0", self.tcl.eval("dict get $result passed"))
+
+    def test_standalone_reset_preserves_minimum_drop_and_exhausted_acceptance(self):
+        self.tcl.eval("""
+            set requested_mode reset
+            set read_batches {{101 101 101 101 101} {96 96 96 96 96}}
+            set result [hybrid_reset 0 31 1 [lrepeat 5 106] 106]
+        """)
+        self.assertEqual("reset:pwm:1:2.5 reset:pwm:2:2.5", self.tcl.eval("set calls"))
+        self.assertEqual("1", self.tcl.eval("dict get $result passed"))
+        self.tcl.eval("""
+            set read_batches [lrepeat 20 [lrepeat 5 155]]
+            set result [hybrid_reset 0 31 1 [lrepeat 5 170] 170]
+        """)
+        self.assertEqual("10 10 1", self.tcl.eval(
+            "list [dict get $result pwm_pulses] [dict get $result scan_pulses] [dict get $result passed]",
+        ))
+
     def test_set_confirms_reversal_before_recovery(self):
-        self.tcl.eval("set read_batches {{144 144 144 144 150} {143 143 143 144 144}}")
+        self.tcl.eval("set requested_mode cycle_state1; set read_batches {{144 144 144 144 150} {143 143 143 144 144}}")
         result = self.tcl.eval("hybrid_cycle_program 0 31 set 1g1 {150 150 150 150 150} 180")
         self.assertEqual("set:pwm:1:0.44", self.tcl.eval("set calls"))
         self.assertEqual("1", self.tcl.eval(f"dict get {{{result}}} wrong_way"))

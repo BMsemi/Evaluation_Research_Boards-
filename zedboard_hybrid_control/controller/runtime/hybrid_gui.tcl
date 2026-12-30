@@ -91,6 +91,7 @@ set stopfile [file join $gui_run_dir "$jobid.stop"]
 set restoring 0
 set safety_floor_uS 102.0
 set already_set_threshold_uS 200.0
+if {$requested_mode eq "set"} { set disturb_delta_uS 5.0 }
 set read_voltage_v [expr {$cycle_enabled || $form_enabled ? 0.3 : 0.4}]
 set set_program_v $setv
 set pwm_reset_v $resetv
@@ -271,33 +272,14 @@ proc hybrid_set {r c cycle_index baseline_values} {
         puts "EVENT SET already confirmed r$r/c$c median=[format %.6f $source_median]uS threshold=[format %.6f $target]uS; programming skipped"; flush stdout
         return [dict create passed 1 already_set 1 protected 1 pwm_passed 0 pwm_pulses 0 scan_pulses 0 median $source_median target $target values $baseline_values]
     }
-    set values $baseline_values
-    set pwm_pulses 0
-    set pwm_passed 0
-    foreach wl {0.44 1.09 1.75} {
-        incr pwm_pulses
-        hybrid_wb_pwm $r $c set $cycle_index $pwm_pulses $wl
-        set values [hybrid_sense_read5 $r $c "cy${cycle_index}_after_pwm_set_${pwm_pulses}_sense"]
-        set pwm_passed [hybrid_vote_ge $values $target]
-        if {$pwm_passed} { break }
-    }
-    set scan_pulses 0
-    if {!$pwm_passed} {
-        foreach wl {0.44 1.09 1.75} {
-            incr scan_pulses
-            hybrid_scan_pulse $r $c set $cycle_index $scan_pulses $wl
-            set values [hybrid_sense_read5 $r $c "cy${cycle_index}_after_scan_set_${scan_pulses}_sense"]
-            if {[hybrid_vote_ge $values $target]} { break }
-        }
-    }
-    set median [hybrid_median5 $values]
-    set passed [hybrid_vote_ge $values $target]
-    puts "EVENT SET result: passed=$passed PWM_passed=$pwm_passed pwm_pulses=$pwm_pulses scan_pulses=$scan_pulses median=[format %.6f $median]uS target=[format %.6f $target]uS initial_set_guard=1"; flush stdout
-    return [dict create passed $passed already_set 0 protected 0 pwm_passed $pwm_passed pwm_pulses $pwm_pulses scan_pulses $scan_pulses median $median target $target values $values]
+    set result [hybrid_guarded_set $r $c $cycle_index $baseline_values $target]
+    set pwm_passed [expr {[dict get $result passed] && [dict get $result pwm_pulses] > 0 && [dict get $result scan_pulses] == 0}]
+    puts "EVENT SET result: passed=[dict get $result passed] PWM_passed=$pwm_passed pwm_pulses=[dict get $result pwm_pulses] scan_pulses=[dict get $result scan_pulses] median=[format %.6f [dict get $result median]]uS target=[format %.6f $target]uS initial_set_guard=1"; flush stdout
+    return [dict merge $result [dict create already_set 0 protected 0 pwm_passed $pwm_passed target $target]]
 }
 
 proc hybrid_reset {r c cycle_index baseline_values anchor_uS} {
-    global safety_floor_uS
+    global safety_floor_uS scan_pulses_per_operation
     set source_median [hybrid_median5 $baseline_values]
     set target [expr {max($safety_floor_uS, $source_median - 20.0)}]
     set accept [expr {max($safety_floor_uS, $source_median - 10.0)}]
@@ -308,22 +290,16 @@ proc hybrid_reset {r c cycle_index baseline_values anchor_uS} {
         puts "EVENT RESET already protected r$r/c$c initial_median=[format %.6f $source_median]uS safety_floor=[format %.6f $safety_floor_uS]uS; programming skipped"; flush stdout
         return [dict create passed 1 already_reset 1 protected 1 pwm_passed 0 pwm_pulses 0 scan_pulses 0 median $source_median target $target accept $accept values $baseline_values]
     }
-    hybrid_wb_pwm $r $c reset $cycle_index
-    set values [hybrid_sense_read5 $r $c "cy${cycle_index}_after_pwm_reset_sense"]
-    set median [hybrid_median5 $values]
-    set pwm_passed [expr {[hybrid_vote_le $values $target] && ($anchor_uS-$median) >= 10.0}]
-    set scan_pulses 0
-    if {!$pwm_passed} {
-        set scan_pulses 1
-        hybrid_scan_pulse $r $c reset $cycle_index 1 2.5
-        set values [hybrid_sense_read5 $r $c "cy${cycle_index}_after_scan_reset_1_sense"]
-        set median [hybrid_median5 $values]
+    set max_median [expr {$anchor_uS - 10.0}]
+    set result [hybrid_cycle_program $r $c reset $cycle_index $baseline_values $target 0 0 {} $max_median]
+    set passed [dict get $result passed]
+    set pwm_passed [expr {$passed && [dict get $result scan_pulses] == 0}]
+    if {!$passed && ![dict get $result wrong_way] &&
+        [dict get $result scan_pulses] == $scan_pulses_per_operation} {
+        set passed [hybrid_target_passes hybrid_vote_le [dict get $result values] $accept $max_median]
     }
-    set target_passed [expr {[hybrid_vote_le $values $target] && ($anchor_uS-$median) >= 10.0}]
-    set accept_passed [expr {!$target_passed && $scan_pulses == 1 && [hybrid_vote_le $values $accept] && ($anchor_uS-$median) >= 10.0}]
-    set passed [expr {$target_passed || $accept_passed}]
-    puts "EVENT RESET result: passed=$passed PWM_passed=$pwm_passed scan_pulses=$scan_pulses median=[format %.6f $median]uS target=[format %.6f $target]uS accept=[format %.6f $accept]uS initial_safety_pass=1"; flush stdout
-    return [dict create passed $passed already_reset 0 protected 0 pwm_passed $pwm_passed pwm_pulses 1 scan_pulses $scan_pulses median $median target $target accept $accept values $values]
+    puts "EVENT RESET result: passed=$passed PWM_passed=$pwm_passed pwm_pulses=[dict get $result pwm_pulses] scan_pulses=[dict get $result scan_pulses] median=[format %.6f [dict get $result median]]uS target=[format %.6f $target]uS accept=[format %.6f $accept]uS initial_safety_pass=1"; flush stdout
+    return [dict merge $result [dict create passed $passed already_reset 0 protected 0 pwm_passed $pwm_passed target $target accept $accept]]
 }
 
 if {$cycle_enabled} {

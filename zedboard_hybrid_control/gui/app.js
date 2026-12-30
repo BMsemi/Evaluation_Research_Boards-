@@ -280,7 +280,9 @@ function render(s) {
     return `${meta.op.toUpperCase()}: ${r.operation.includes("_met__")?"target confirmed (10 reads)":"limit reached; target NOT met"}`;
   });
   const latestOutcome=outcomes.at(-1);
+  const standalone=["set","reset"].includes(job?.parameters.mode);
   const wrongWay=job?.cycle_wrong_way??[];
+  const lastWrongWay=wrongWay.at(-1)?.replace(" uS"," µS");
   const latestRecovery=job?.cycle_set_recovery?.at(-1);
   const recoveryMatch=latestRecovery?.match(/^(Cycle \d+), SET (r\d+\/c\d+), outcome=([a-z_]+)\b/);
   const recoveryTarget=latestRecovery?.match(/\btarget_passed=([01])\b/)?.[1];
@@ -293,10 +295,10 @@ function render(s) {
   const recoveryTargetText=recoveryTarget===undefined||recoveryMatch?.[3]==="target_reached"
     ? "" : (recoveryTarget==="1"?" · SET target reached":" · SET target unmet");
   const recoveryText=recoveryMatch
-    ? `SET recovery · ${recoveryMatch[1]} · ${recoveryMatch[2]} · ${recoveryLabels[recoveryMatch[3]]??recoveryMatch[3]}${recoveryTargetText}`
+    ? `SET recovery · ${standalone?"":recoveryMatch[1]+" · "}${recoveryMatch[2]} · ${recoveryLabels[recoveryMatch[3]]??recoveryMatch[3]}${recoveryTargetText}`
     : latestRecovery;
   const resultText=wrongWay.length
-    ? `Wrong-way move · ${wrongWay.at(-1).replace(" uS"," µS")}${wrongWay.length>1?` · ${wrongWay.length} recorded`:""}`
+    ? `Wrong-way move · ${standalone?lastWrongWay.replace(/^Cycle \d+, /,""):lastWrongWay}${wrongWay.length>1?` · ${wrongWay.length} recorded`:""}`
     : (latestOutcome ? `${latestOutcome}${outcomes.length>1?` · ${outcomes.length} completed cell outcomes logged`:""}` : "");
   const forming=job?.forming_result;
   const formingLabels={
@@ -336,6 +338,8 @@ function modeChanged() {
   $("rampNote").textContent=cycle
     ? `SET/RESET threshold ${cycle.movement} µS. Neighbor threshold ${cycle.disturbance} µS. RESET uses 2.7 V VCC and 2.5 V WL.`
     : form ? "Form uses up to 3 scan SET pulses, then up to 3 PWM SET pulses if needed. Row recovery starts at 5 µS of verified neighbor drift."
+    : mode==="set" ? "SET verifies after each pulse, checks the row for 5 µS of upward drift, and can recover a confirmed wrong-way SET."
+    : mode==="reset" ? "RESET verifies the selected cell after each pulse and stops on a confirmed wrong-way move."
     : "Programming voltages are fixed by the controller. Each operation is verified with scan reads and bounded fallback; unused operation rails are held at 0 V.";
   if(wb&&!previousMode.startsWith("wb_")){$("rowInput").value=0;$("colInput").value=31;}
   if(!wb&&previousMode.startsWith("wb_")){$("rowInput").value=0;$("colInput").value=0;}
@@ -758,7 +762,7 @@ $("commandForm").onsubmit=async e=>{
     const data=await post("/api/run",parameters());
     $("preview").hidden=!data.dry_run;
     if(data.dry_run){
-      if(["set","reset","cycle_state1","cycle_state2"].includes(data.parameters?.mode)){
+      if(["cycle_state1","cycle_state2"].includes(data.parameters?.mode)){
         data.plan.program_operations_meaning="Ramp phases; each may contain multiple pulses";
         data.plan.scan_ramp={set_target_uA:35,reset_target_uA:5,confirmation_reads:10,
           hard_rail_limit_v:2.5,read_rails_v:[0.4,2.5],controls:"Fixed hybrid sequence: PWM first, then bounded scan fallback only if needed"};

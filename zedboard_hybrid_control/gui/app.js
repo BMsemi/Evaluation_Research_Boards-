@@ -308,8 +308,19 @@ function render(s) {
   const formingText=forming
     ? `${formingLabels[forming.outcome]} · ${forming.pwm_pulses??forming.pulses} PWM + ${forming.scan_pulses??0} scan · ${forming.initial_uS.toFixed(2)} → ${forming.final_uS.toFixed(2)} µS${forming.recovery_rounds ? ` · ${forming.recovery_rounds} row recovery round(s)` : ""}`
     : "";
-  $("rampResult").textContent=[resultText,recoveryText,formingText].filter(Boolean).join(" | ");
   $("rampResult").hidden=!resultText&&!recoveryText&&!formingText;
+  const verifiedRow=job?.forming_row_verification??[];
+  const cleanupLabels={recovered:"Recovered",within_band:"Within band, recovery target unmet",disturbed:"Still disturbed"};
+  const cleanupGroups=Object.entries(cleanupLabels).flatMap(([status,label])=>{
+    const cells=verifiedRow.filter(cell=>cell.status===status).map(cell=>`r${cell.row}/c${cell.col}`);
+    return cells.length ? [`${label} ${cells.join(", ")}`] : [];
+  });
+  const cleanupText=verifiedRow.length
+    ? `Final row check · ${cleanupGroups.join(" · ")||"No disturbed neighbors"}`
+    : "";
+  const resultNotes=[resultText,recoveryText,formingText,cleanupText].filter(Boolean);
+  $("rampResult").textContent=resultNotes.join(" | ");
+  $("rampResult").hidden=!resultNotes.length;
   const traceRows=job?.parameters.mode==="form"
     ? rows.filter(row=>cellKey(row.cellAddress)===cellKey(job.parameters))
     : rows;

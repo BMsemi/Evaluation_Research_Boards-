@@ -18,6 +18,26 @@ proc hybrid_form_recovery_operation {values reference limit} {
     return ""
 }
 
+proc hybrid_form_verify_cleanup_row {r c stage references candidates limit} {
+    set row_values [hybrid_read_row5 $r "${stage}_cleanup_final"]
+    dict for {nc values} $row_values {
+        if {$nc == $c} { continue }
+        set reference [hybrid_median5 [dict get $references [list $r $nc]]]
+        set status clear
+        if {[hybrid_form_recovery_operation $values $reference $limit] ne ""} {
+            set status disturbed
+        } elseif {[dict exists $candidates $nc]} {
+            lassign [dict get $candidates $nc] reference operation
+            set vote [expr {$operation eq "reset" ? "hybrid_vote_le" : "hybrid_vote_ge"}]
+            set status [expr {[$vote $values $reference] ? "recovered" : "within_band"}]
+        }
+        puts [format "EVENT FORM_ROW_FINAL r%d/c%d status=%s initial_uS=%.6f final_uS=%.6f" \
+            $r $nc $status $reference [hybrid_median5 $values]]
+    }
+    flush stdout
+    return [dict get $row_values $c]
+}
+
 # Keep the original references across all forming pulses and recovery sweeps.
 # Column drift stops Form after at most one cleanup pass on the selected row.
 proc hybrid_form_guard {r c pulse references rounds} {
@@ -35,7 +55,7 @@ proc hybrid_form_guard {r c pulse references rounds} {
             lassign $cell nr nc
             puts [format "EVENT FORM_NEIGHBOR r%d/c%d initial_uS=%.6f measured_uS=%.6f" $nr $nc $reference [hybrid_median5 $values]]
             if {$nr == $r} {
-                dict set candidates $nc $reference
+                dict set candidates $nc [list $reference $operation]
             } else {
                 set column_disturbed 1
             }
@@ -43,27 +63,35 @@ proc hybrid_form_guard {r c pulse references rounds} {
         flush stdout
         if {$column_disturbed &&
             ([dict size $candidates] == 0 || $rounds >= $danger_max_row_corrections)} {
-            return [list neighbor_disturbance $rounds]
+            set selected [hybrid_form_verify_cleanup_row $r $c $stage $references $candidates $disturb_delta_uS]
+            return [list neighbor_disturbance $rounds $selected]
         }
         if {[dict size $candidates] == 0} { return [list safe $rounds] }
         if {$rounds >= $danger_max_row_corrections} {
             return [list neighbor_recovery_limit $rounds]
         }
         incr rounds
-        dict for {nc reference} $candidates {
+        foreach nc [dict keys $candidates] {
+            lassign [dict get $candidates $nc] reference
             # Fresh reads account for any corrections earlier in this sweep.
             set values [hybrid_read5 $r $nc "${stage}_confirm_c${nc}"]
             set operation [hybrid_form_recovery_operation $values $reference $disturb_delta_uS]
             if {$operation eq ""} { continue }
+            dict set candidates $nc [list $reference $operation]
             puts "EVENT FORM_RECOVERY begin r$r/c$nc operation=$operation round=$rounds target_uS=$reference"; flush stdout
             set tag "1form_p${pulse}_r${rounds}_c${nc}"
             set recovery [hybrid_cycle_program $r $nc $operation $tag $values $reference]
             set passed [dict get $recovery passed]
             puts "EVENT FORM_RECOVERY result r$r/c$nc operation=$operation round=$rounds passed=$passed median_uS=[dict get $recovery median] pwm_pulses=[dict get $recovery pwm_pulses] scan_pulses=[dict get $recovery scan_pulses]"; flush stdout
-            if {!$passed} { return [list neighbor_recovery_failed $rounds] }
+            if {!$passed && (!$column_disturbed || [dict get $recovery clipped] || [dict get $recovery wrong_way])} {
+                return [list neighbor_recovery_failed $rounds]
+            }
         }
         # The column finding stays latched even if all row corrections pass.
-        if {$column_disturbed} { return [list neighbor_disturbance $rounds] }
+        if {$column_disturbed} {
+            set selected [hybrid_form_verify_cleanup_row $r $c $stage $references $candidates $disturb_delta_uS]
+            return [list neighbor_disturbance $rounds $selected]
+        }
     }
 }
 
@@ -115,14 +143,16 @@ proc hybrid_form {r c} {
                 set outcome ceiling
                 break
             }
-            lassign [hybrid_form_guard $r $c $pulses $references $recovery_rounds] guard updated_rounds
-            if {$updated_rounds > $recovery_rounds} {
-                set recovery_rounds $updated_rounds
+            lassign [hybrid_form_guard $r $c $pulses $references $recovery_rounds] guard updated_rounds selected
+            if {$selected ne ""} {
+                set values $selected
+            } elseif {$updated_rounds > $recovery_rounds} {
                 set values [hybrid_sense_read5 $r $c "form_after_recovery_${pulses}_read"]
-                if {[lindex [lsort -real $values] end] > 120.0} {
-                    set outcome ceiling
-                    break
-                }
+            }
+            set recovery_rounds $updated_rounds
+            if {[lindex [lsort -real $values] end] > 120.0} {
+                set outcome ceiling
+                break
             }
             if {$guard ne "safe"} {
                 set outcome $guard

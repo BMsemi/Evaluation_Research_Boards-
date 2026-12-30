@@ -112,7 +112,7 @@ proc hybrid_cycle_program {r c operation cycle_tag values target {pwm_pulses 0} 
     set median [hybrid_median5 $values]
     set delta [expr {abs($initial_median - $target)}]
     puts "EVENT [string toupper $operation] result: passed=$passed PWM_passed=$pwm_passed pwm_pulses=$pwm_pulses scan_pulses=$scan_pulses initial_median=[format %.6f $initial_median]uS delta_target=[format %.6f $delta]uS median=[format %.6f $median]uS target=[format %.6f $target]uS wrong_way=$wrong_way"; flush stdout
-    return [dict create passed $passed wrong_way $wrong_way pwm_pulses $pwm_pulses scan_pulses $scan_pulses median $median values $values]
+    return [dict create passed $passed wrong_way $wrong_way clipped $clipped pwm_pulses $pwm_pulses scan_pulses $scan_pulses median $median values $values]
 }
 
 # Read every cell in one physical row with the same five-read scan/sense vote

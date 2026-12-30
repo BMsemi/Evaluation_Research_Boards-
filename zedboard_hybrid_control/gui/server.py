@@ -27,7 +27,7 @@ LOCAL_VIVADO=os.environ.get("SENSEEVAL_VIVADO", "C:/Xilinx/Vivado/2022.2/bin/viv
 LOCK=threading.RLock()
 STATE={"busy":False,"job":None,"history":[],"jobs":[],"message":"Check connection to begin."}
 HEATMAP={}
-API_REVISION="zedboard-hybrid-pwm-scan-v14-forming-three-pulses"
+API_REVISION="zedboard-hybrid-pwm-scan-v15-forming-cleanup-verification"
 
 def cache_heatmap(result):
     if result.get("kind")!="scan" or result.get("clipped") or result.get("operation","").endswith("_pulse"):
@@ -101,6 +101,15 @@ def worker(job):
                             job.setdefault("cycle_wrong_way",[]).append(event[len("WRONG_WAY "):])
                         elif event.startswith("SET_RECOVERY_RESULT "):
                             job.setdefault("cycle_set_recovery",[]).append(event[len("SET_RECOVERY_RESULT "):])
+                        elif event.startswith("FORM_ROW_FINAL "):
+                            _, cell, *items = event.split()
+                            row, col = (int(index[1:]) for index in cell.split("/"))
+                            fields = dict(item.split("=", 1) for item in items)
+                            job.setdefault("forming_row_verification", []).append({
+                                "row": row, "col": col, "status": fields["status"],
+                                "initial_uS": float(fields["initial_uS"]),
+                                "final_uS": float(fields["final_uS"]),
+                            })
                         elif event.startswith("FORM_RESULT "):
                             fields=dict(field.split("=",1) for field in event.split()[1:])
                             job["forming_result"]={

@@ -24,6 +24,8 @@ class FormingTests(unittest.TestCase):
             set events {}
             set calls {}
             set neighbor_reads {}
+            set final_row [dict create 31 64]
+            set final_row_cells {}
             set requested_mode form
             set reset_wl_sequence {2.5 2.7 3.0 3.0 3.0 3.0 3.0 3.0 3.0 3.0}
             set last_wb_shunt [dict create baseline_clip 0 active_clip 0]
@@ -33,17 +35,23 @@ class FormingTests(unittest.TestCase):
             rename puts original_puts
             proc puts {line} { lappend ::events $line }
             proc cancel_check {} {}
+            proc hold_cpu {args} {}
+            proc clock_profile {args} {}
+            proc sense_profile {args} {}
             proc hybrid_form_neighbor_reads {r c stage} {
-                if {$stage eq "form_pre"} {
-                    return [dict create {0 9} [lrepeat 5 100] {2 31} [lrepeat 5 150]]
-                }
-                if {[llength $::neighbor_reads]} {
-                    lassign [lindex $::neighbor_reads 0] row_value column_value
+                lassign {100 150 100} row_value column_value second_row_value
+                if {$stage ne "form_pre" && [llength $::neighbor_reads]} {
+                    lassign [lindex $::neighbor_reads 0] row_value column_value second_row_value
+                    if {$second_row_value eq ""} { set second_row_value 100 }
                     set ::neighbor_reads [lrange $::neighbor_reads 1 end]
-                } else {
-                    lassign {100 150} row_value column_value
                 }
-                return [dict create {0 9} [lrepeat 5 $row_value] {2 31} [lrepeat 5 $column_value]]
+                set values [dict create {2 31} [lrepeat 5 $column_value]]
+                for {set nc 0} {$nc < 32} {incr nc} {
+                    if {$nc != $c} { dict set values [list $r $nc] [lrepeat 5 100] }
+                }
+                dict set values {0 9} [lrepeat 5 $row_value]
+                dict set values {0 10} [lrepeat 5 $second_row_value]
+                return $values
             }
             proc hybrid_wb_pwm {r c op tag pulse {wl {}} {pwm {}}} {
                 if {$op eq "reset"} {
@@ -60,6 +68,11 @@ class FormingTests(unittest.TestCase):
                 lappend ::calls [list $r $c $op $wl scan]
             }
             proc hybrid_read5 {r c stage} {
+                if {[regexp {_cleanup_final_c([0-9]+)$} $stage -> nc]} {
+                    lappend ::final_row_cells $nc
+                    if {[dict exists $::final_row $nc]} { return [lrepeat 5 [dict get $::final_row $nc]] }
+                    return [lrepeat 5 100]
+                }
                 if {![llength $::readings]} { error "Unexpected verification read" }
                 set values [lindex $::readings 0]
                 set ::readings [lrange $::readings 1 end]
@@ -94,13 +107,48 @@ class FormingTests(unittest.TestCase):
 
     def test_column_drift_allows_one_row_cleanup_pass_then_stops(self):
         outcome = self.run_form(
-            [[10] * 5, [65] * 5, [105] * 5, [100] * 5, [64] * 5],
+            [[10] * 5, [65] * 5, [105] * 5, [100] * 5],
             [(105, 155), (106, 150)],
         )
         self.assertIn("outcome=neighbor_disturbance pulses=1", outcome)
         self.assertIn("recovery_rounds=1", outcome)
         self.assertEqual("{0 31 set 0.44 scan} {0 9 reset 2.5 0xF0}", self.tcl.eval("set calls"))
         self.assertEqual("{106 150}", self.tcl.eval("set neighbor_reads"))
+
+    def test_column_cleanup_continues_after_valid_miss_and_scans_every_row_cell(self):
+        self.tcl.eval("dict set final_row 9 106")
+        outcome = self.run_form(
+            [[10] * 5, [65] * 5, [106] * 5] + [[106] * 5] * 11 + [[94] * 5, [100] * 5],
+            [(106, 155, 94)],
+        )
+        self.assertIn("outcome=neighbor_disturbance pulses=1", outcome)
+        self.assertIn("recovery_rounds=1", outcome)
+        self.assertEqual("13", self.tcl.eval("llength $calls"))
+        self.assertEqual("0 10 set 0.44 0x10", self.tcl.eval("lindex $calls end"))
+        self.assertEqual(" ".join(map(str, range(32))), self.tcl.eval("set final_row_cells"))
+        events = self.tcl.eval("set events")
+        self.assertIn("FORM_ROW_FINAL r0/c9 status=disturbed initial_uS=100.000000 final_uS=106.000000", events)
+        self.assertIn("FORM_ROW_FINAL r0/c10 status=recovered initial_uS=100.000000 final_uS=100.000000", events)
+
+    def test_column_cleanup_reports_rebound_and_in_band_target_miss(self):
+        self.tcl.eval("dict set final_row 9 106; dict set final_row 10 99")
+        outcome = self.run_form(
+            [[10] * 5, [65] * 5, [106] * 5, [100] * 5, [94] * 5, [100] * 5],
+            [(106, 155, 94)],
+        )
+        self.assertIn("outcome=neighbor_disturbance pulses=1", outcome)
+        self.assertIn("FORM_ROW_FINAL r0/c9 status=disturbed", self.tcl.eval("set events"))
+        self.assertIn("FORM_ROW_FINAL r0/c10 status=within_band", self.tcl.eval("set events"))
+        self.assertEqual("3", self.tcl.eval("llength $calls"))
+
+    def test_column_cleanup_stops_on_new_clipping(self):
+        self.tcl.eval("set recovery_shunt [dict create baseline_clip 0 active_clip 1]")
+        outcome = self.run_form(
+            [[10] * 5, [65] * 5, [106] * 5, [100] * 5, [64] * 5], [(106, 155, 94)],
+        )
+        self.assertIn("outcome=neighbor_recovery_failed pulses=1", outcome)
+        self.assertEqual("2", self.tcl.eval("llength $calls"))
+        self.assertEqual("", self.tcl.eval("set final_row_cells"))
 
     def test_column_drift_with_no_recovery_budget_stops_immediately(self):
         self.tcl.eval("set danger_max_row_corrections 0")

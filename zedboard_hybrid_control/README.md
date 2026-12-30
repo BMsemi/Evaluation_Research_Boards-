@@ -130,8 +130,11 @@ at 0.4/2.5 V. The same profile is used after SET and RESET.
 4. The controller rescans the neighbors and verifies the selected cell after
    recovery. It resumes the pulse sequence if the selected cell is still below
    target and the neighbors are clear. On column drift, it allows one cleanup
-   pass on the identified row neighbors within the remaining recovery budget,
-   then stops Form. Recovery failure or exhaustion also stops Form. Recovery
+   pass on the identified row neighbors within the remaining recovery budget.
+   A valid target miss lets the pass continue to the next neighbor. The
+   controller takes five final reads of every row cell and reports which
+   neighbors met their recovery target, stayed within the disturbance band,
+   or remained disturbed. Hard stops interrupt the pass. Recovery
    is limited to four rounds per Form operation. Each neighbor can receive
    one PWM RESET and up to 10 scan
    RESET pulses, or up to 10 PWM and 10 scan SET pulses, per round.

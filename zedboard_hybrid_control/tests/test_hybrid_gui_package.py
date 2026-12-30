@@ -42,7 +42,8 @@ class HybridGuiPackageTests(unittest.TestCase):
         self.assertIn("PWM RESET:  DAC5 VCC_RESET=2.5 V, DAC4 WL_RESET=2.5 V", text)
         self.assertIn("SCAN RESET: DAC2 SL/VCC_SET=3.0 V, DAC3 WL_SET=2.5 V, OP_SET=0", text)
         self.assertIn("set pwm [expr {$operation eq \"set\" ? 0x10 : 0xF0}]", text)
-        self.assertGreaterEqual(text.count("foreach wl {0.44 1.09 1.75}"), 2)
+        self.assertIn("hybrid_guarded_set $r $c $cycle_index $baseline_values $target", text)
+        self.assertIn("hybrid_cycle_program $r $c reset $cycle_index $baseline_values $target", text)
         self.assertIn("pwm_pulses", text)
         self.assertIn(
             "DAC_PROFILE hybrid_read d0=0 d1=0 d2=$read_voltage_v d3=2.5 "

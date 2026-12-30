@@ -147,9 +147,10 @@ def plan(p):
                 "array_access": "serial selected-cell scan; not simultaneous analog crossbar read",
                 "note": "Plan only; no hardware access or synthetic measurements."}
     n=1024 if m=="array" else 32 if m=="column" else 1
-    max_pulses=(4 if m=="set" else 2 if m=="reset" else 40*p["cycles"] if cycle_profile else 0)
+    standalone = m in ("set", "reset")
+    max_pulses=(20 if standalone else 40*p["cycles"] if cycle_profile else 0)
     selected_delta=cycle_profile["selected_delta_uS"] if cycle_profile else None
-    disturb_delta=cycle_profile["disturb_delta_uS"] if cycle_profile else None
+    disturb_delta=cycle_profile["disturb_delta_uS"] if cycle_profile else 5.0 if m=="set" else None
     read_voltage=cycle_profile["read_v"] if cycle_profile else 0.4
     return {"cells":n, "program_operations_max":max_pulses,
             "test_cell":f'r{p["row"]}/c{p["col"]}',
@@ -160,7 +161,15 @@ def plan(p):
             "read_profile":f"scan only on shared SET rails: VCC_SET {read_voltage:g} V, WL_SET 2.5 V; all other operation rails 0 V",
             "program_order":("RESET then SET, with up to ten PWM pulses followed by up to ten scan pulses per direction. "
                 "Verify each pulse with five scan reads. A verified wrong-way move during SET can trigger bounded recovery."
-                if cycle_profile else "initial 2-MHz sense read; skip SET if already confirmed; otherwise WB PWM SET at WL 0.44/1.09/1.75 V with verification and early stop; repeat the same scan SET grid only if all PWM levels fail"),
+                if cycle_profile else "Initial scan, then up to 10 PWM pulses and 10 scan pulses if needed. Verify after each pulse and stop on the target or a confirmed wrong-way move."
+                if standalone else "initial 2-MHz sense read; skip SET if already confirmed; otherwise WB PWM SET at WL 0.44/1.09/1.75 V with verification and early stop; repeat the same scan SET grid only if all PWM levels fail"),
+            **({"standalone_guardrails": {
+                "verification_reads_per_pulse": 5, "wrong_way_trip_uS": 5.0,
+                "wrong_way_confirmation_reads": 5,
+                "set_reverse_recovery": m=="set",
+                "policy": ("SET target 200 µS. Check row drift before and after SET. After confirmed reversal, use remaining SET pulses to restore upward movement."
+                           if m=="set" else "Skip RESET at an initial median of 102 µS or below. Keep the initial target and exhausted-budget acceptance threshold. Confirmed wrong-way movement stops RESET.")
+                }} if standalone else {}),
             **({"cycle_wrong_way_rule":"Tolerate backsteps below 5 uS and log them from 2 uS per pulse. "
                 "A reversal of at least 5 uS from the pre-pulse or phase-start median pauses pulsing. "
                 "At least four of five fresh scan reads must confirm the reversal against the same reference.",
@@ -178,7 +187,7 @@ def plan(p):
                 "selected_set_delta_uS":selected_delta,"selected_reset_delta_uS":selected_delta,
                 "neighbor_set_delta_uS":disturb_delta,"selected_cell_excluded":True,
                 "max_row_corrections":4,"max_recovery_pwm_pulses_per_cell":10,"max_recovery_scan_pulses_per_cell":10,
-                "max_selected_set_rounds":4} if cycle_profile else {"enabled":False}),
+                "max_selected_set_rounds":4} if cycle_profile or m=="set" else {"enabled":False}),
             "note":"Plan only; no hardware access or synthetic measurements."}
 
 def decode_scan(h0,h1,row,col,label,hold):

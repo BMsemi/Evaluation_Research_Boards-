@@ -1,4 +1,4 @@
-# Cycle-only limits and pulse-and-verify policy for the customer GUI.
+# Pulse-and-verify guardrails shared by standalone and cycle operations.
 set cycle_thresholds {
     cycle_state1 {5.0 2.0}
     cycle_state2 {10.0 4.0}
@@ -13,10 +13,15 @@ set scan_pulses_per_operation 10
 set danger_max_row_corrections 4
 set danger_max_set_rounds 4
 
-proc hybrid_cycle_program {r c operation cycle_tag values target {pwm_pulses 0} {scan_pulses 0} {phase_start_median {}}} {
-    global pwm_pulses_per_operation scan_pulses_per_operation reset_wl_sequence last_wb_shunt
+proc hybrid_target_passes {vote values target max_median} {
+    return [expr {[$vote $values $target] && ($max_median eq "" || [hybrid_median5 $values] <= $max_median)}]
+}
+
+proc hybrid_cycle_program {r c operation cycle_tag values target {pwm_pulses 0} {scan_pulses 0} {phase_start_median {}} {max_median {}}} {
+    global pwm_pulses_per_operation scan_pulses_per_operation reset_wl_sequence last_wb_shunt requested_mode
     set form_recovery [string match "1form_*" $cycle_tag]
     set form_reset [expr {$form_recovery && $operation eq "reset"}]
+    set standalone [expr {[info exists requested_mode] && $requested_mode in {set reset}}]
     set backstep_log_uS 2.0
     set wrong_way_trip_uS 5.0
     if {$operation eq "set"} {
@@ -32,7 +37,7 @@ proc hybrid_cycle_program {r c operation cycle_tag values target {pwm_pulses 0} 
     }
     set initial_median [hybrid_median5 $values]
     if {$phase_start_median eq ""} { set phase_start_median $initial_median }
-    set passed [$vote $values $target]
+    set passed [hybrid_target_passes $vote $values $target $max_median]
     set wrong_way 0
     set clipped 0
     set pwm_passed 0
@@ -58,7 +63,7 @@ proc hybrid_cycle_program {r c operation cycle_tag values target {pwm_pulses 0} 
             incr count
             if {$transport eq "pwm"} {
                 # The PWM RESET helper derives WL from the pulse index.
-                if {$form_reset} {
+                if {$form_reset || ($standalone && $operation eq "reset")} {
                     hybrid_wb_pwm $r $c $operation $cycle_tag $count
                 } else {
                     hybrid_wb_pwm $r $c $operation $cycle_tag $count $wl
@@ -81,7 +86,7 @@ proc hybrid_cycle_program {r c operation cycle_tag values target {pwm_pulses 0} 
                     puts "EVENT FORM_RECOVERY baseline_clipped r$r/c$c relying_on_scan_verification=1"; flush stdout
                 }
             }
-            set passed [$vote $values $target]
+            set passed [hybrid_target_passes $vote $values $target $max_median]
             if {$passed} {
                 if {$transport eq "pwm"} { set pwm_passed 1 }
                 break
@@ -96,7 +101,7 @@ proc hybrid_cycle_program {r c operation cycle_tag values target {pwm_pulses 0} 
                 set reference [expr {$step_back >= $net_back ? $previous_median : $phase_start_median}]
                 set threshold [expr {$reference - $direction * $wrong_way_trip_uS}]
                 set values [hybrid_sense_read5 $r $c "cy${cycle_tag}_confirm_wrong_way_${transport}_${operation}_${count}_sense"]
-                set passed [$vote $values $target]
+                set passed [hybrid_target_passes $vote $values $target $max_median]
                 if {$passed && $transport eq "pwm"} { set pwm_passed 1 }
                 set wrong_way [expr {!$passed && [$reverse_vote $values $threshold]}]
                 puts "EVENT reversal check r$r/c$c operation=$operation transport=$transport pulse=$count reference=${reference}uS threshold=${threshold}uS observed=${median}uS recheck=[hybrid_median5 $values]uS confirmed=$wrong_way"; flush stdout
@@ -275,13 +280,12 @@ proc hybrid_recover_reverse_set {r c cycle_index set_round target set_result row
 }
 
 
-# Anchor the SET target to RESET verification and keep the original row
-# reference through all SET and recovery pulses.
-proc hybrid_guarded_set {r c cycle_index baseline_values} {
+# Keep the operation's SET target and original row references through recovery.
+proc hybrid_guarded_set {r c cycle_index baseline_values {target {}}} {
     global danger_max_set_rounds set_delta_target_uS disturb_delta_uS
     global pwm_pulses_per_operation scan_pulses_per_operation
     set selected_initial_median [hybrid_median5 $baseline_values]
-    set target [expr {$selected_initial_median + $set_delta_target_uS}]
+    if {$target eq ""} { set target [expr {$selected_initial_median + $set_delta_target_uS}] }
     puts "EVENT DANGER SET guard begin r$r/c$c initial_median=[format %.6f $selected_initial_median]uS set_target=[format %.6f $target]uS neighbor_disturbance_rule=neighbor_initial+[format %.6f $disturb_delta_uS]uS"; flush stdout
     set row_baseline [hybrid_read_row5 $r "cy${cycle_index}_danger_pre_baseline"]
     set selected_values [dict get $row_baseline $c]

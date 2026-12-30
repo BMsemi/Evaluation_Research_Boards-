@@ -92,6 +92,23 @@ class FormingTests(unittest.TestCase):
         self.assertIn("FORM_NEIGHBOR r2/c31", self.tcl.eval("set events"))
         self.assertEqual("1", self.tcl.eval("llength $calls"))
 
+    def test_column_drift_allows_one_row_cleanup_pass_then_stops(self):
+        outcome = self.run_form(
+            [[10] * 5, [65] * 5, [105] * 5, [100] * 5, [64] * 5],
+            [(105, 155), (106, 150)],
+        )
+        self.assertIn("outcome=neighbor_disturbance pulses=1", outcome)
+        self.assertIn("recovery_rounds=1", outcome)
+        self.assertEqual("{0 31 set 0.44 scan} {0 9 reset 2.5 0xF0}", self.tcl.eval("set calls"))
+        self.assertEqual("{106 150}", self.tcl.eval("set neighbor_reads"))
+
+    def test_column_drift_with_no_recovery_budget_stops_immediately(self):
+        self.tcl.eval("set danger_max_row_corrections 0")
+        outcome = self.run_form([[10] * 5, [65] * 5], [(105, 155)])
+        self.assertIn("outcome=neighbor_disturbance pulses=1", outcome)
+        self.assertIn("recovery_rounds=0", outcome)
+        self.assertEqual("{0 31 set 0.44 scan}", self.tcl.eval("set calls"))
+
     def test_upward_row_drift_is_reset_before_resuming_the_same_ramp(self):
         outcome = self.run_form(
             [[10] * 5, [62] * 5, [105] * 5, [100] * 5, [46] * 5, [64] * 5],

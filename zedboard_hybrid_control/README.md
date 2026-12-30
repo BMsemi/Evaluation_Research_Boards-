@@ -130,9 +130,11 @@ at 0.4/2.5 V. The same profile is used after SET and RESET.
    invalid scan feedback stops the run.
 4. The controller rescans the neighbors and verifies the selected cell after
    recovery. It resumes the pulse sequence if the selected cell is still below
-   target and the neighbors are clear. It stops on column-only drift, failed
-   recovery, or the recovery limit. Recovery is limited to four rounds per
-   Form operation. Each neighbor can receive one PWM RESET and up to 10 scan
+   target and the neighbors are clear. On column drift, it allows one cleanup
+   pass on the identified row neighbors within the remaining recovery budget,
+   then stops Form. Recovery failure or exhaustion also stops Form. Recovery
+   is limited to four rounds per Form operation. Each neighbor can receive
+   one PWM RESET and up to 10 scan
    RESET pulses, or up to 10 PWM and 10 scan SET pulses, per round.
 
 ### Cycle States 1–6

@@ -19,7 +19,7 @@ proc hybrid_form_recovery_operation {values reference limit} {
 }
 
 # Keep the original references across all forming pulses and recovery sweeps.
-# Column-only drift stops the run. Only the selected row can be corrected.
+# Column drift stops Form after at most one cleanup pass on the selected row.
 proc hybrid_form_guard {r c pulse references rounds} {
     global danger_max_row_corrections
     set disturb_delta_uS 5.0
@@ -41,7 +41,10 @@ proc hybrid_form_guard {r c pulse references rounds} {
             }
         }
         flush stdout
-        if {$column_disturbed} { return [list neighbor_disturbance $rounds] }
+        if {$column_disturbed &&
+            ([dict size $candidates] == 0 || $rounds >= $danger_max_row_corrections)} {
+            return [list neighbor_disturbance $rounds]
+        }
         if {[dict size $candidates] == 0} { return [list safe $rounds] }
         if {$rounds >= $danger_max_row_corrections} {
             return [list neighbor_recovery_limit $rounds]
@@ -59,6 +62,8 @@ proc hybrid_form_guard {r c pulse references rounds} {
             puts "EVENT FORM_RECOVERY result r$r/c$nc operation=$operation round=$rounds passed=$passed median_uS=[dict get $recovery median] pwm_pulses=[dict get $recovery pwm_pulses] scan_pulses=[dict get $recovery scan_pulses]"; flush stdout
             if {!$passed} { return [list neighbor_recovery_failed $rounds] }
         }
+        # The column finding stays latched even if all row corrections pass.
+        if {$column_disturbed} { return [list neighbor_disturbance $rounds] }
     }
 }
 

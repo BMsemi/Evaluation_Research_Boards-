@@ -125,7 +125,7 @@ def plan(p):
                 "program_order": "Scan prescreen, then scan SET, then PWM SET if needed. Verify the selected cell and neighbors after each pulse.",
                 "eligibility_rule": "All five initial scans must be below 50 uS",
                 "success_rule": "At least four of five selected-cell scans must be more than 50 uS above the initial median after row recovery",
-                "neighbor_rule": "Correct verified row drift of at least 5 uS from its original median with the opposite operation, then rescan. Stop on column-only drift or exhausted recovery.",
+                "neighbor_rule": "Correct verified row drift of at least 5 uS from its original median with the opposite operation, then rescan. On column drift, allow one cleanup pass on identified row neighbors within the remaining budget, then stop Form. Stop if recovery is exhausted.",
                 "note": "Plan only. No hardware access or synthetic measurements."}
     if m in ("array_set", "array_reset"):
         reset=m=="array_reset"

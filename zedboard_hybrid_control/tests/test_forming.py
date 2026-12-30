@@ -204,46 +204,38 @@ class FormingTests(unittest.TestCase):
         self.assertEqual("0 9 reset 3.0 scan", self.tcl.eval("lindex $calls end"))
 
     def test_pwm_fallback_uses_the_full_bounded_sequence(self):
-        outcome = self.run_form([[10] * 5] + [[25] * 5] * 100)
-        self.assertIn("outcome=pulse_limit pulses=100", outcome)
-        self.assertIn("pwm_pulses=50 scan_pulses=50", outcome)
+        outcome = self.run_form([[10] * 5] + [[25] * 5] * 6)
+        self.assertIn("outcome=pulse_limit pulses=6", outcome)
+        self.assertIn("pwm_pulses=3 scan_pulses=3", outcome)
         self.assertEqual(
-            "{0 31 set 0.44 scan} {0 31 set 1.09 scan} {0 31 set 1.75 scan} {0 31 set 1.75 scan}",
-            self.tcl.eval("lrange $calls 0 3"),
+            "{0 31 set 0.44 scan} {0 31 set 1.09 scan} {0 31 set 1.75 scan} "
+            "{0 31 set 1.8 0x10} {0 31 set 1.8 0x20} {0 31 set 1.8 0x30}",
+            self.tcl.eval("set calls"),
         )
-        self.assertEqual(
-            "{0 31 set 1.75 scan} {0 31 set 1.8 0x10} {0 31 set 1.8 0x20}",
-            self.tcl.eval("lrange $calls 49 51"),
-        )
-        self.assertEqual(
-            "{0 31 set 1.8 0xE0} {0 31 set 1.8 0xF0} {0 31 set 1.8 0xF0}",
-            self.tcl.eval("lrange $calls 63 65"),
-        )
-        self.assertEqual("0 31 set 1.8 0xF0", self.tcl.eval("lindex $calls end"))
 
     def test_pass_on_last_scan_pulse_skips_pwm_fallback(self):
-        outcome = self.run_form([[10] * 5] + [[25] * 5] * 49 + [[65] * 5])
-        self.assertIn("outcome=formed pulses=50", outcome)
-        self.assertIn("pwm_pulses=0 scan_pulses=50", outcome)
+        outcome = self.run_form([[10] * 5] + [[25] * 5] * 2 + [[65] * 5])
+        self.assertIn("outcome=formed pulses=3", outcome)
+        self.assertIn("pwm_pulses=0 scan_pulses=3", outcome)
         self.assertEqual("0 31 set 1.75 scan", self.tcl.eval("lindex $calls end"))
 
     def test_pwm_fallback_recovers_row_drift_before_resuming(self):
         outcome = self.run_form(
-            [[10] * 5] + [[25] * 5] * 50 + [[62] * 5, [105] * 5, [100] * 5, [46] * 5, [64] * 5],
-            [(100, 150)] * 50 + [(105, 150), (100, 150), (100, 150)],
+            [[10] * 5] + [[25] * 5] * 3 + [[62] * 5, [105] * 5, [100] * 5, [46] * 5, [64] * 5],
+            [(100, 150)] * 3 + [(105, 150), (100, 150), (100, 150)],
         )
-        self.assertIn("outcome=formed pulses=52", outcome)
-        self.assertIn("recovery_rounds=1 pwm_pulses=2 scan_pulses=50", outcome)
+        self.assertIn("outcome=formed pulses=5", outcome)
+        self.assertIn("recovery_rounds=1 pwm_pulses=2 scan_pulses=3", outcome)
         self.assertEqual(
             "{0 31 set 1.8 0x10} {0 9 reset 2.5 0xF0} {0 31 set 1.8 0x20}",
-            self.tcl.eval("lrange $calls 50 end"),
+            self.tcl.eval("lrange $calls 3 end"),
         )
 
     def test_pwm_fallback_stops_on_selected_cell_clipping(self):
         self.tcl.eval("set forming_shunt [dict create baseline_clip 0 active_clip 1]")
-        outcome = self.run_form([[10] * 5] + [[25] * 5] * 50 + [[65] * 5])
-        self.assertIn("outcome=clipped pulses=51", outcome)
-        self.assertIn("pwm_pulses=1 scan_pulses=50", outcome)
+        outcome = self.run_form([[10] * 5] + [[25] * 5] * 3 + [[65] * 5])
+        self.assertIn("outcome=clipped pulses=4", outcome)
+        self.assertIn("pwm_pulses=1 scan_pulses=3", outcome)
 
     def test_unconfirmed_crossing_stops_forming(self):
         outcome = self.run_form([[10] * 5, [20, 20, 20, 20, 61], [25] * 5])
@@ -263,8 +255,8 @@ class FormingTests(unittest.TestCase):
             proc scan_capture {r c op hold args} {
                 lappend ::scan_captures [list $r $c $op $hold $::scan_dac(2) $::scan_dac(3)]
             }
-            hardware_scan_pulse 0 31 set 1form 50 1.75
-            hardware_scan_pulse 0 9 set 1form_p51_r1_c9 2 1.09
+            hardware_scan_pulse 0 31 set 1form 3 1.75
+            hardware_scan_pulse 0 9 set 1form_p4_r1_c9 2 1.09
         """)
         self.assertEqual(
             "{0 31 1 2400 3.0 1.75} {0 9 1 2400 2.2 1.09}",
@@ -280,20 +272,20 @@ class FormingTests(unittest.TestCase):
             }
         """)
         with self.assertRaisesRegex(tkinter.TclError, "ADC clipping"):
-            self.tcl.eval("hardware_scan_pulse 0 9 reset 1form_p51_r1_c9 1 2.5")
+            self.tcl.eval("hardware_scan_pulse 0 9 reset 1form_p4_r1_c9 1 2.5")
         self.assertEqual("1", self.tcl.eval("set restored"))
 
     def test_api_and_tcl_preflight_agree_on_the_selected_cell_profile(self):
         request = validate({"mode": "form", "row": 0, "col": 31})
         self.assertEqual((3.0, 1.8), (request["set_v"], request["set_wl"]))
         self.assertEqual(3.0, plan(request)["forming_profile"]["scan_set_v"])
-        self.assertEqual(100, plan(request)["forming_pulses_max"])
-        self.assertEqual(50, plan(request)["forming_pwm_pulses_max"])
-        self.assertEqual(50, plan(request)["forming_scan_pulses_max"])
+        self.assertEqual(6, plan(request)["forming_pulses_max"])
+        self.assertEqual(3, plan(request)["forming_pwm_pulses_max"])
+        self.assertEqual(3, plan(request)["forming_scan_pulses_max"])
         self.assertIn("then scan SET, then PWM SET", plan(request)["program_order"])
-        self.assertEqual(100 + 31 * 4 * 20, plan(request)["program_operations_max"])
+        self.assertEqual(6 + 31 * 4 * 20, plan(request)["program_operations_max"])
         self.assertEqual(50, plan(request)["forming_profile"]["unformed_threshold_uS"])
-        self.assertEqual("0xF0", plan(request)["forming_profile"]["pwm_codes"][-1])
+        self.assertEqual(["0x10", "0x20", "0x30"], plan(request)["forming_profile"]["pwm_codes"])
         with self.assertRaisesRegex(ValueError, "single|one"):
             validate({"mode": "form", "cycles": 2})
         with self.assertRaisesRegex(ValueError, "voltage profile is fixed"):
@@ -339,7 +331,7 @@ class FormingTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(tkinter.TclError, "Invalid Form PWM step"):
             self.tcl.eval("hardware_wb_pwm 0 9 set 1form 2 1.8 0x20")
-        self.tcl.eval("hardware_wb_pwm 0 31 set 1form 50 1.8 0xF0")
-        self.assertEqual("0 31 0xF0", self.tcl.eval("lindex $captures end"))
+        self.tcl.eval("hardware_wb_pwm 0 31 set 1form 3 1.8 0x30")
+        self.assertEqual("0 31 0x30", self.tcl.eval("lindex $captures end"))
         with self.assertRaisesRegex(tkinter.TclError, "Invalid Form PWM step"):
-            self.tcl.eval("hardware_wb_pwm 0 31 set 1form 51 1.8 0xF0")
+            self.tcl.eval("hardware_wb_pwm 0 31 set 1form 4 1.8 0x40")

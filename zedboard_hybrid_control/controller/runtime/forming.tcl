@@ -19,7 +19,7 @@ proc hybrid_form_recovery_operation {values reference limit} {
 }
 
 # Keep the original references across all forming pulses and recovery sweeps.
-# Column-only drift stops the run. Only the selected row can be corrected.
+# Column drift stops Form after at most one cleanup pass on the selected row.
 proc hybrid_form_guard {r c pulse references rounds} {
     global danger_max_row_corrections
     set disturb_delta_uS 5.0
@@ -41,7 +41,10 @@ proc hybrid_form_guard {r c pulse references rounds} {
             }
         }
         flush stdout
-        if {$column_disturbed} { return [list neighbor_disturbance $rounds] }
+        if {$column_disturbed &&
+            ([dict size $candidates] == 0 || $rounds >= $danger_max_row_corrections)} {
+            return [list neighbor_disturbance $rounds]
+        }
         if {[dict size $candidates] == 0} { return [list safe $rounds] }
         if {$rounds >= $danger_max_row_corrections} {
             return [list neighbor_recovery_limit $rounds]
@@ -59,16 +62,18 @@ proc hybrid_form_guard {r c pulse references rounds} {
             puts "EVENT FORM_RECOVERY result r$r/c$nc operation=$operation round=$rounds passed=$passed median_uS=[dict get $recovery median] pwm_pulses=[dict get $recovery pwm_pulses] scan_pulses=[dict get $recovery scan_pulses]"; flush stdout
             if {!$passed} { return [list neighbor_recovery_failed $rounds] }
         }
+        # The column finding stays latched even if all row corrections pass.
+        if {$column_disturbed} { return [list neighbor_disturbance $rounds] }
     }
 }
 
 proc hybrid_form {r c} {
     global setv setwl last_wb_shunt
     set unformed_threshold_uS 50.0
-    set pwm_limit 15
-    set scan_limit 15
+    set pwm_limit 3
+    set scan_limit 3
     set scan_wl_steps {0.44 1.09 1.75}
-    puts "EVENT FORM_BEGIN r$r/c$c VCC=$setv V WL=$setwl V pwm_limit=$pwm_limit scan_limit=$scan_limit initial_limit_uS=$unformed_threshold_uS target_increase_uS=50"
+    puts "EVENT FORM_BEGIN r$r/c$c VCC=$setv V PWM_WL=$setwl V sequence=scan_then_pwm scan_limit=$scan_limit pwm_limit=$pwm_limit initial_limit_uS=$unformed_threshold_uS target_increase_uS=50"
     flush stdout
     set values [hybrid_sense_read5 $r $c form_initial_read]
     set initial [hybrid_median5 $values]
@@ -84,20 +89,21 @@ proc hybrid_form {r c} {
         while {$pulses < $pwm_limit + $scan_limit} {
             cancel_check
             incr pulses
-            if {$pwm_pulses < $pwm_limit} {
-                set transport pwm
-                incr pwm_pulses
-                hybrid_wb_pwm $r $c set 1form $pwm_pulses $setwl [expr {0x10 * $pwm_pulses}]
-                set transport_pulse $pwm_pulses
-            } else {
+            if {$scan_pulses < $scan_limit} {
                 set transport scan
-                if {$scan_pulses == 0} {
-                    puts "EVENT FORM_FALLBACK r$r/c$c remaining_scan=$scan_limit"; flush stdout
-                }
                 set wl [lindex $scan_wl_steps [expr {min($scan_pulses, [llength $scan_wl_steps] - 1)}]]
                 incr scan_pulses
                 hybrid_scan_pulse $r $c set 1form $scan_pulses $wl
                 set transport_pulse $scan_pulses
+            } else {
+                set transport pwm
+                if {$pwm_pulses == 0} {
+                    puts "EVENT FORM_FALLBACK r$r/c$c remaining_pwm=$pwm_limit"; flush stdout
+                }
+                incr pwm_pulses
+                set pwm_code [expr {0x10 * $pwm_pulses}]
+                hybrid_wb_pwm $r $c set 1form $pwm_pulses $setwl $pwm_code
+                set transport_pulse $pwm_pulses
             }
             set values [hybrid_sense_read5 $r $c "form_after_${transport}_set_${transport_pulse}_read"]
             if {$transport eq "pwm" &&

@@ -42,8 +42,8 @@ if {$cycle_enabled} {
     set requested_action cycle
     set cycle_profile [string range $requested_mode 6 end]
 } elseif {$form_enabled} {
-    if {$setv != 2.5 || $setwl != 1.8 || $resetv != 3.0 || $resetwl != 3.0 || $cycles ne "1"} {
-        error "Form requires one operation with SET 2.5/1.8 V and recovery RESET 3.0/3.0 V maximum"
+    if {$setv != 3.0 || $setwl != 1.8 || $resetv != 3.0 || $resetwl != 3.0 || $cycles ne "1"} {
+        error "Form requires one operation at SET VCC 3.0 V, PWM WL 1.8 V, and recovery RESET 3.0/3.0 V maximum"
     }
 } else {
     if {$setv != 2.0 || $setwl != 1.75 || $resetv != 2.5 || $resetwl != 2.5} {
@@ -97,7 +97,7 @@ set pwm_reset_v $resetv
 set scan_reset_v [expr {$cycle_enabled ? $resetv : 3.0}]
 set reset_wl_sequence [lrepeat 10 $resetwl]
 if {$form_enabled} {
-    # Forming pulses have separate rails. Neighbor SET uses the cycle profile.
+    # Forming uses the configured SET VCC. Neighbor SET uses the cycle profile.
     set set_program_v 2.2
     set reset_wl_sequence {2.5 2.7 3.0 3.0 3.0 3.0 3.0 3.0 3.0 3.0}
     source [file join $runtime_dir forming.tcl]
@@ -189,7 +189,7 @@ proc hybrid_wb_pwm {r c operation cycle_index {pulse_index 1} {set_wl {}} {form_
         global form_enabled row col setv setwl
         if {!$form_enabled || $operation ne "set" || $r != $row || $c != $col ||
             $cycle_index ne "1form" || $set_wl != $setwl || $pulse_index < 1 ||
-            $pulse_index > 15 || $form_pwm != 16 * $pulse_index} {
+            $pulse_index > 3 || $form_pwm != 0x10 * $pulse_index} {
             error "Invalid Form PWM step"
         }
         set pwm $form_pwm
@@ -219,15 +219,18 @@ proc hybrid_wb_pwm {r c operation cycle_index {pulse_index 1} {set_wl {}} {form_
 }
 
 proc hybrid_scan_pulse {r c operation cycle_index pulse_index wl} {
-    global hold set_program_v scan_reset_v reset_wl_sequence
+    global hold set_program_v scan_reset_v reset_wl_sequence form_enabled setv
     hold_cpu
     if {$operation eq "set"} {
         if {$wl ni {0.44 1.09 1.75}} { error "Invalid scan SET WL step" }
-        foreach {ch value} [list 0 0 1 0 2 $set_program_v 3 $wl 4 0 5 0 6 0 14 3.0] { dac $ch $value }
+        set vcc $set_program_v
+        if {[info exists form_enabled] && $form_enabled && $cycle_index eq "1form"} {
+            set vcc $setv
+        }
+        foreach {ch value} [list 0 0 1 0 2 $vcc 3 $wl 4 0 5 0 6 0 14 3.0] { dac $ch $value }
         power_mask_value 0x01F3
         set opbit 1
         set pulse_label set_pulse
-        set vcc $set_program_v
     } elseif {$operation eq "reset"} {
         if {$pulse_index < 1 || $pulse_index > 10 || $wl ni $reset_wl_sequence} { error "Invalid scan RESET step" }
         foreach {ch value} [list 0 0 1 0 2 $scan_reset_v 3 $wl 4 0 5 0 6 0 14 3.0] { dac $ch $value }
@@ -243,8 +246,11 @@ proc hybrid_scan_pulse {r c operation cycle_index pulse_index wl} {
     # Vivado 2022.2 embeds Tcl 8.5, which does not provide Tcl 8.6's
     # try/finally command.  Preserve the pulse error while always returning the
     # board to the scan-read profile.
+    # Form recovery RESET starts from valid scans. A clipped programming
+    # frame on the R9/R10/R11 channels must halt recovery.
+    set allow_program_clip [expr {!($operation eq "reset" && [string match "1form_*" $cycle_index])}]
     set pulse_outcome [catch {
-        scan_capture $r $c $opbit $hold $pulse_label 1 1
+        scan_capture $r $c $opbit $hold $pulse_label 1 $allow_program_clip
     } pulse_message pulse_options]
     set restore_outcome [catch {
         hold_cpu

@@ -45,12 +45,13 @@ CYCLE_PROFILES = {
     },
 }
 FORMING_PROFILE = {
-    "set_v": 2.5, "set_wl": 1.8, "reset_v": 3.0, "reset_wl": 3.0, "read_v": 0.3,
+    "set_v": 3.0, "set_wl": 1.8, "reset_v": 3.0, "reset_wl": 3.0, "read_v": 0.3,
     "unformed_threshold_uS": 50.0, "target_increase_uS": 50.0,
     "neighbor_limit_uS": 5.0, "absolute_ceiling_uS": 120.0,
-    "pwm_codes": [f"0x{code:02X}" for code in range(0x10, 0xF1, 0x10)],
-    "scan_pulse_limit": 15, "scan_set_v": 2.2, "scan_set_wl_sequence": [0.44, 1.09, 1.75],
+    "pwm_codes": ["0x10", "0x20", "0x30"],
+    "scan_pulse_limit": 3, "scan_set_v": 3.0, "scan_set_wl_sequence": [0.44, 1.09, 1.75],
     "max_recovery_rounds": 4, "recovery_pwm_limit": 10, "recovery_scan_limit": 10,
+    "recovery_reset_pwm_limit": 1,
     "recovery_set_v": 2.2, "recovery_set_wl_sequence": [0.44, 1.09, 1.75],
     "recovery_reset_wl_sequence": [2.5, 2.7, 3.0],
 }
@@ -121,10 +122,10 @@ def plan(p):
                 "forming_pulses_max": forming_limit, "recovery_pulses_max": recovery_limit,
                 "forming_pwm_pulses_max": pwm_limit, "forming_scan_pulses_max": scan_limit,
                 "forming_profile": profile, "read_v": profile["read_v"], "read_wl": 2.5,
-                "program_order": "Scan prescreen, then PWM SET, then scan SET if needed. Verify the selected cell and neighbors after each pulse.",
+                "program_order": "Scan prescreen, then scan SET, then PWM SET if needed. Verify the selected cell and neighbors after each pulse.",
                 "eligibility_rule": "All five initial scans must be below 50 uS",
                 "success_rule": "At least four of five selected-cell scans must be more than 50 uS above the initial median after row recovery",
-                "neighbor_rule": "Correct verified row drift of at least 5 uS from its original median with the opposite operation, then rescan. Stop on column-only drift or exhausted recovery.",
+                "neighbor_rule": "Correct verified row drift of at least 5 uS from its original median with the opposite operation, then rescan. On column drift, allow one cleanup pass on identified row neighbors within the remaining budget, then stop Form. Stop if recovery is exhausted.",
                 "note": "Plan only. No hardware access or synthetic measurements."}
     if m in ("array_set", "array_reset"):
         reset=m=="array_reset"

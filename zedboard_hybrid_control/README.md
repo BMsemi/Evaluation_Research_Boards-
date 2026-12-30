@@ -112,23 +112,29 @@ at 0.4/2.5 V. The same profile is used after SET and RESET.
 
 1. Select **Form**, enter a row and column, and run. All five initial scan
    reads must be below 50 µS for the controller to start pulsing.
-2. Form uses up to 15 PWM SET steps (`0x10` through `0xF0`) at 2.5 V VCC
-   and 1.8 V WL. If the target is still unmet, it uses up to 15 scan SET
-   pulses at 2.2 V VCC and 0.44, 1.09, then 1.75 V WL. The remaining scan
-   pulses use 1.75 V WL. Form verifies after each pulse at 0.3 V VCC and
+2. Form uses up to three scan SET pulses at 3.0 V VCC and 0.44, 1.09, then
+   1.75 V WL. If the target is still unmet, Form uses up to three PWM SET
+   pulses at 3.0 V VCC and 1.8 V WL, with codes `0x10`, `0x20`, and
+   `0x30`. Form verifies after each pulse at 0.3 V VCC and
    2.5 V WL, and stops once four of five reads exceed the original
    selected-cell median by more than 50 µS and the neighbor checks pass.
 3. The controller monitors the selected row and column. Confirmed row drift
    of 5 µS or more from a neighbor's original median triggers the opposite
    operation. Recovery SET uses 2.2 V VCC and WL steps of 0.44, 1.09, and
    1.75 V. Recovery RESET uses 3.0 V VCC and WL steps of 2.5, 2.7, and 3.0 V
-   in both PWM and scan.
+   in both PWM and scan. After one PWM RESET pulse, five low-voltage scans
+   verify the neighbor. If valid scans still put the neighbor above its
+   recovery target, the controller switches directly to scan RESET. A
+   clipped PWM baseline alone allows scan verification. New clipping or
+   invalid scan feedback stops the run.
 4. The controller rescans the neighbors and verifies the selected cell after
    recovery. It resumes the pulse sequence if the selected cell is still below
-   target and the neighbors are clear. It stops on column-only drift, failed
-   recovery, or the recovery limit. Recovery is limited to four rounds per
-   Form operation, with up to 10 PWM and 10 scan pulses per neighbor in a
-   round.
+   target and the neighbors are clear. On column drift, it allows one cleanup
+   pass on the identified row neighbors within the remaining recovery budget,
+   then stops Form. Recovery failure or exhaustion also stops Form. Recovery
+   is limited to four rounds per Form operation. Each neighbor can receive
+   one PWM RESET and up to 10 scan
+   RESET pulses, or up to 10 PWM and 10 scan SET pulses, per round.
 
 ### Cycle States 1–6
 

@@ -27,6 +27,7 @@ class FormingTests(unittest.TestCase):
             set requested_mode form
             set reset_wl_sequence {2.5 2.7 3.0 3.0 3.0 3.0 3.0 3.0 3.0 3.0}
             set last_wb_shunt [dict create baseline_clip 0 active_clip 0]
+            set forming_shunt $last_wb_shunt
             set recovery_shunt $last_wb_shunt
             rename hybrid_wb_pwm hardware_wb_pwm
             rename puts original_puts
@@ -51,6 +52,7 @@ class FormingTests(unittest.TestCase):
                 }
                 if {$pwm eq ""} { set pwm [expr {$op eq "set" ? 0x10 : 0xF0}] }
                 if {$op eq "reset"} { set ::last_wb_shunt $::recovery_shunt }
+                if {$tag eq "1form"} { set ::last_wb_shunt $::forming_shunt }
                 lappend ::calls [list $r $c $op $wl [format 0x%02X $pwm]]
             }
             rename hybrid_scan_pulse hardware_scan_pulse
@@ -77,7 +79,7 @@ class FormingTests(unittest.TestCase):
         outcome = self.run_form([[40] * 5, [90] * 5, [91, 91, 91, 91, 90]])
         self.assertIn("outcome=formed pulses=2", outcome)
         self.assertIn("delta_uS=51.000000", outcome)
-        self.assertEqual("{0 31 set 1.8 0x10} {0 31 set 1.8 0x20}", self.tcl.eval("set calls"))
+        self.assertEqual("{0 31 set 0.44 scan} {0 31 set 1.09 scan}", self.tcl.eval("set calls"))
 
     def test_ineligible_when_any_initial_read_reaches_fifty(self):
         outcome = self.run_form([[38, 39, 39, 40, 50]])
@@ -99,7 +101,7 @@ class FormingTests(unittest.TestCase):
         self.assertIn("recovery_rounds=1", outcome)
         self.assertIn("delta_uS=54.000000", outcome)
         self.assertEqual(
-            "{0 31 set 1.8 0x10} {0 9 reset 2.5 0xF0} {0 31 set 1.8 0x20}",
+            "{0 31 set 0.44 scan} {0 9 reset 2.5 0xF0} {0 31 set 1.09 scan}",
             self.tcl.eval("set calls"),
         )
 
@@ -109,7 +111,7 @@ class FormingTests(unittest.TestCase):
             [(95, 150), (100, 150)],
         )
         self.assertIn("outcome=formed pulses=1", outcome)
-        self.assertEqual("{0 31 set 1.8 0x10} {0 9 set 0.44 0x10}", self.tcl.eval("set calls"))
+        self.assertEqual("{0 31 set 0.44 scan} {0 9 set 0.44 0x10}", self.tcl.eval("set calls"))
 
     def test_recovery_drift_uses_the_immutable_neighbor_baseline(self):
         outcome = self.run_form(
@@ -125,7 +127,7 @@ class FormingTests(unittest.TestCase):
             [(106, 150)],
         )
         self.assertIn("outcome=neighbor_recovery_failed pulses=1", outcome)
-        self.assertEqual("{0 31 set 1.8 0x10} {0 9 reset 2.5 0xF0}", self.tcl.eval("set calls"))
+        self.assertEqual("{0 31 set 0.44 scan} {0 9 reset 2.5 0xF0}", self.tcl.eval("set calls"))
 
     def test_recovery_sweeps_stop_at_the_job_limit(self):
         self.tcl.eval("set danger_max_row_corrections 1")
@@ -184,37 +186,47 @@ class FormingTests(unittest.TestCase):
         self.assertEqual("12", self.tcl.eval("llength $calls"))
         self.assertEqual("0 9 reset 3.0 scan", self.tcl.eval("lindex $calls end"))
 
-    def test_scan_fallback_uses_the_full_bounded_sequence(self):
+    def test_pwm_fallback_uses_the_full_bounded_sequence(self):
         outcome = self.run_form([[10] * 5] + [[25] * 5] * 100)
         self.assertIn("outcome=pulse_limit pulses=100", outcome)
         self.assertIn("pwm_pulses=50 scan_pulses=50", outcome)
         self.assertEqual(
-            "{0 31 set 1.8 0xE0} {0 31 set 1.8 0xF0} {0 31 set 1.8 0xF0}",
-            self.tcl.eval("lrange $calls 13 15"),
+            "{0 31 set 0.44 scan} {0 31 set 1.09 scan} {0 31 set 1.75 scan} {0 31 set 1.75 scan}",
+            self.tcl.eval("lrange $calls 0 3"),
         )
         self.assertEqual(
-            "{0 31 set 1.8 0xF0} {0 31 set 0.44 scan} {0 31 set 1.09 scan} {0 31 set 1.75 scan}",
-            self.tcl.eval("lrange $calls 49 52"),
+            "{0 31 set 1.75 scan} {0 31 set 1.8 0x10} {0 31 set 1.8 0x20}",
+            self.tcl.eval("lrange $calls 49 51"),
         )
-        self.assertEqual("0 31 set 1.75 scan", self.tcl.eval("lindex $calls end"))
-
-    def test_pass_on_last_pwm_pulse_skips_scan_fallback(self):
-        outcome = self.run_form([[10] * 5] + [[25] * 5] * 49 + [[65] * 5])
-        self.assertIn("outcome=formed pulses=50", outcome)
-        self.assertIn("pwm_pulses=50 scan_pulses=0", outcome)
+        self.assertEqual(
+            "{0 31 set 1.8 0xE0} {0 31 set 1.8 0xF0} {0 31 set 1.8 0xF0}",
+            self.tcl.eval("lrange $calls 63 65"),
+        )
         self.assertEqual("0 31 set 1.8 0xF0", self.tcl.eval("lindex $calls end"))
 
-    def test_scan_fallback_recovers_row_drift_before_resuming(self):
+    def test_pass_on_last_scan_pulse_skips_pwm_fallback(self):
+        outcome = self.run_form([[10] * 5] + [[25] * 5] * 49 + [[65] * 5])
+        self.assertIn("outcome=formed pulses=50", outcome)
+        self.assertIn("pwm_pulses=0 scan_pulses=50", outcome)
+        self.assertEqual("0 31 set 1.75 scan", self.tcl.eval("lindex $calls end"))
+
+    def test_pwm_fallback_recovers_row_drift_before_resuming(self):
         outcome = self.run_form(
             [[10] * 5] + [[25] * 5] * 50 + [[62] * 5, [105] * 5, [100] * 5, [46] * 5, [64] * 5],
             [(100, 150)] * 50 + [(105, 150), (100, 150), (100, 150)],
         )
         self.assertIn("outcome=formed pulses=52", outcome)
-        self.assertIn("recovery_rounds=1 pwm_pulses=50 scan_pulses=2", outcome)
+        self.assertIn("recovery_rounds=1 pwm_pulses=2 scan_pulses=50", outcome)
         self.assertEqual(
-            "{0 31 set 0.44 scan} {0 9 reset 2.5 0xF0} {0 31 set 1.09 scan}",
+            "{0 31 set 1.8 0x10} {0 9 reset 2.5 0xF0} {0 31 set 1.8 0x20}",
             self.tcl.eval("lrange $calls 50 end"),
         )
+
+    def test_pwm_fallback_stops_on_selected_cell_clipping(self):
+        self.tcl.eval("set forming_shunt [dict create baseline_clip 0 active_clip 1]")
+        outcome = self.run_form([[10] * 5] + [[25] * 5] * 50 + [[65] * 5])
+        self.assertIn("outcome=clipped pulses=51", outcome)
+        self.assertIn("pwm_pulses=1 scan_pulses=50", outcome)
 
     def test_unconfirmed_crossing_stops_forming(self):
         outcome = self.run_form([[10] * 5, [20, 20, 20, 20, 61], [25] * 5])
@@ -261,6 +273,7 @@ class FormingTests(unittest.TestCase):
         self.assertEqual(100, plan(request)["forming_pulses_max"])
         self.assertEqual(50, plan(request)["forming_pwm_pulses_max"])
         self.assertEqual(50, plan(request)["forming_scan_pulses_max"])
+        self.assertIn("then scan SET, then PWM SET", plan(request)["program_order"])
         self.assertEqual(100 + 31 * 4 * 20, plan(request)["program_operations_max"])
         self.assertEqual(50, plan(request)["forming_profile"]["unformed_threshold_uS"])
         self.assertEqual("0xF0", plan(request)["forming_profile"]["pwm_codes"][-1])

@@ -122,7 +122,7 @@ def plan(p):
                 "forming_pulses_max": forming_limit, "recovery_pulses_max": recovery_limit,
                 "forming_pwm_pulses_max": pwm_limit, "forming_scan_pulses_max": scan_limit,
                 "forming_profile": profile, "read_v": profile["read_v"], "read_wl": 2.5,
-                "program_order": "Scan prescreen, then PWM SET, then scan SET if needed. Verify the selected cell and neighbors after each pulse.",
+                "program_order": "Scan prescreen, then scan SET, then PWM SET if needed. Verify the selected cell and neighbors after each pulse.",
                 "eligibility_rule": "All five initial scans must be below 50 uS",
                 "success_rule": "At least four of five selected-cell scans must be more than 50 uS above the initial median after row recovery",
                 "neighbor_rule": "Correct verified row drift of at least 5 uS from its original median with the opposite operation, then rescan. Stop on column-only drift or exhausted recovery.",

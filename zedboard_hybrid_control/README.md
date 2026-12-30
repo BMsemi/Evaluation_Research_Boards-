@@ -112,11 +112,11 @@ at 0.4/2.5 V. The same profile is used after SET and RESET.
 
 1. Select **Form**, enter a row and column, and run. All five initial scan
    reads must be below 50 µS for the controller to start pulsing.
-2. Form uses up to 50 PWM SET pulses at 3.0 V VCC and 1.8 V WL. The PWM code
-   ramps from `0x10` to `0xF0` and holds at `0xF0` for any remaining PWM
-   pulses. If the target is still unmet, it uses up to 50 scan SET
-   pulses at 3.0 V VCC and 0.44, 1.09, then 1.75 V WL. The remaining scan
-   pulses use 1.75 V WL. Form verifies after each pulse at 0.3 V VCC and
+2. Form uses up to 50 scan SET pulses at 3.0 V VCC and 0.44, 1.09, then
+   1.75 V WL. The remaining scan pulses use 1.75 V WL. If the target is
+   still unmet, Form uses up to 50 PWM SET pulses at 3.0 V VCC and 1.8 V
+   WL. The PWM code ramps from `0x10` to `0xF0` and holds at `0xF0` for
+   any remaining PWM pulses. Form verifies after each pulse at 0.3 V VCC and
    2.5 V WL, and stops once four of five reads exceed the original
    selected-cell median by more than 50 µS and the neighbor checks pass.
 3. The controller monitors the selected row and column. Confirmed row drift
